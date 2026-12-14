@@ -253,11 +253,11 @@ class A1Stage {
     const follow=(a,b,tau)=>a+(b-a)*(1-Math.exp(-dt/tau));
     const speaking=this.state==='speaking', sleeping=this.state==='sleep';
     const input=speaking&&now-this.levelAt<150?this.level:0;
-    this.power=follow(this.power,input,input>this.power?28:68);
+    this.power=follow(this.power,input,input>this.power?18:34);
     this.gestures.update(now,speaking,this.power);
     const lean=this.gestures.lean;
     if(!speaking||this.power<.026) this.mouth=0;
-    else if(!this.mouth||now-this.mouthAt>=92){
+    else if(!this.mouth||now-this.mouthAt>=48){
       this.mouthAt=now;
       const p=this.power;
       this.mouth=p<.09?1:p<.2?4:p<.4?2:p<.55?6:p<.75?3:7;

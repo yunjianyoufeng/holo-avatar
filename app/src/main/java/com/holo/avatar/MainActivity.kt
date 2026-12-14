@@ -53,6 +53,12 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     private var config: AppConfig = AppConfig()
     private var client: RealtimeClient? = null
     private var mic: AudioCapture? = null
+    private var turn = 0L
+    private var receivingAudio = false
+    private var preview: RealtimeClient? = null
+    private var previewAudio: AudioPlayer? = null
+    private var comparing = false
+    private var resumeAfterCompare = false
     private var speaker: AudioPlayer? = null
 
     // ---------------- 会话状态 ----------------
@@ -64,9 +70,46 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     private var sleeping = true
 
     @Volatile
-    private var micMuted = false          // 打招呼期间静音，避免把自己的问候语送回去
+    private var micMuted = false          // 仅在准备欢迎语时静音，播出后允许插话
 
     private var greetingPending = false
+    private var phase = "sleep"
+    private var waitForExit = false
+    private var awaySince = 0L
+    private var seenInSession = false
+    private var ignoreOutput = false
+    private val idleSleep = Runnable {
+        if (phase == "listening" && !sleeping) rest()
+    }
+    private val transcriptTimeout = Runnable {
+        if (phase == "thinking" && !sleeping) interruptAnswer()
+    }
+
+    private fun clearPlayback() {
+        turn++
+        receivingAudio = false
+        greetingPending = false
+        micMuted = false
+        speaker?.flush()
+        emitLevel(0f)
+        emit("""{"type":"interrupted"}""")
+    }
+
+    private fun interruptAnswer() {
+        if (sleeping || comparing) return
+        ignoreOutput = true
+        client?.silence()
+        clearPlayback()
+        lastSeenAt = System.currentTimeMillis()
+        emitState("listening")
+    }
+
+    private fun rest() {
+        waitForExit = true
+        awaySince = 0L
+        presenceStart = 0L
+        sleep()
+    }
 
     // ---------------- 人脸检测 ----------------
     private val cameraExecutor = Executors.newSingleThreadExecutor()
@@ -329,6 +372,17 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         val now = System.currentTimeMillis()
 
         val best = faces.maxByOrNull { it.boundingBox.width() }
+        if (waitForExit) {
+            val away = best == null || best.boundingBox.width().toFloat() / imageWidth < FACE_RATIO * .7f
+            if (!away) awaySince = 0L
+            else if (awaySince == 0L) awaySince = now
+            else if (now - awaySince >= 2000L) {
+                waitForExit = false
+                wakeBlockedUntil = 0L
+            }
+            presenceStart = 0L
+            return
+        }
         if (best == null) {
             presenceStart = 0L
             // 一段时间没人，视线回正
@@ -355,13 +409,14 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         if (ratio >= FACE_RATIO && facing) {
             if (presenceStart == 0L) presenceStart = now
             lastSeenAt = now
+            if (!sleeping) seenInSession = true
 
             // 人必须持续在画面前 WAKE_CONFIRM_MS 才算"来了"，避免路过误唤醒
             val held = now - presenceStart >= WAKE_CONFIRM_MS
             if (sleeping && held && now >= wakeBlockedUntil) {
                 wakeBlockedUntil = now + WAKE_COOLDOWN_MS
                 presenceStart = 0L
-                main.post { wake() }
+                main.post { if (!waitForExit) wake() }
             }
         } else {
             presenceStart = 0L
@@ -371,7 +426,8 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     private fun startPresenceWatchdog() {
         val runnable = object : Runnable {
             override fun run() {
-                if (!sleeping && System.currentTimeMillis() - lastSeenAt > ABSENT_TIMEOUT_MS) {
+                if (isDestroyed || isFinishing) return
+                if (!sleeping && seenInSession && System.currentTimeMillis() - lastSeenAt > ABSENT_TIMEOUT_MS) {
                     sleep()
                 }
                 main.postDelayed(this, 1000)
@@ -394,12 +450,14 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     }
 
     private fun wake() {
-        if (!sleeping) return
+        if (comparing || !sleeping) return
         if (!config.isReady()) {
             emitState("need_config")
             sleeping = true
             return
         }
+        waitForExit = false
+        seenInSession = false
         sleeping = false
         presenceStart = 0L
         lastSeenAt = System.currentTimeMillis()
@@ -422,17 +480,23 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     private fun openClient() {
         if (!shouldRun) return
         teardown(keepRunFlag = true)
+        ignoreOutput = false
 
-        val c = RealtimeClient(config, object : RealtimeClient.Listener {
+        lateinit var c: RealtimeClient
+        c = RealtimeClient(config, object : RealtimeClient.Listener {
+            private fun dispatch(action: () -> Unit) {
+                main.post { if (client === c) action() }
+            }
+
             override fun onOpen() = Unit
 
             override fun onReady() {
                 retry = 0
-                main.post {
+                dispatch {
                     startAudio()
                     if (greetingPending) {
                         greetingPending = false
-                        main.postDelayed({ greet() }, 150)
+                        main.postDelayed({ if (client === c) greet() }, 150)
                     } else {
                         micMuted = false
                         emitState("listening")
@@ -441,46 +505,76 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
             }
 
             override fun onSpeechStarted() {
-                main.post {
-                    speaker?.flush()
-                    emitLevel(0f)
+                dispatch {
+                    ignoreOutput = false
+                    clearPlayback()
                     lastSeenAt = System.currentTimeMillis()
                     emitState("listening")
+                    main.removeCallbacks(idleSleep)
                 }
             }
 
             override fun onSpeechStopped() {
-                main.post { emitState("thinking") }
+                dispatch {
+                    if (!ignoreOutput) {
+                        emitState("thinking")
+                        main.postDelayed(transcriptTimeout, 15000L)
+                    }
+                }
             }
 
             override fun onAudio(pcm24k: ByteArray) {
-                speaker?.enqueue(pcm24k)
-                if (!micMuted) main.post { emitState("speaking") }
+                dispatch {
+                    if (ignoreOutput) return@dispatch
+                    main.removeCallbacks(transcriptTimeout)
+                    speaker?.enqueue(pcm24k)
+                    if (!receivingAudio) {
+                        receivingAudio = true
+                        turn++
+                        if (!micMuted) emitState("speaking")
+                    }
+                }
             }
 
             override fun onAssistantText(delta: String) {
                 if (delta.isEmpty()) return
-                main.post { emitCaption("assistant", delta) }
+                dispatch { if (!ignoreOutput) emitCaption("assistant", delta) }
             }
 
             override fun onAssistantDone() {
-                main.post {
-                    micMuted = false
-                    emitState("listening")
+                dispatch {
+                    if (ignoreOutput) return@dispatch
+                    receivingAudio = false
+                    val token = turn
+                    val finish = {
+                        dispatch {
+                            if (turn == token) {
+                                micMuted = false
+                                emitState("listening")
+                            }
+                        }
+                    }
+                    speaker?.afterPlayback(finish) ?: finish()
                 }
             }
 
             override fun onUserText(text: String) {
-                if (text.isEmpty()) return
-                main.post { emitCaption("user", text) }
+                dispatch {
+                    if (ignoreOutput) return@dispatch
+                    when (RealtimeClient.command(text)) {
+                        "sleep" -> rest()
+                        "stop" -> interruptAnswer()
+                        else -> if (text.isBlank()) interruptAnswer() else emitCaption("user", text)
+                    }
+                }
             }
 
             override fun onError(message: String) {
-                main.post { emit("""{"type":"error","message":${JSONObject.quote(message)}}""") }
+                dispatch { if (!ignoreOutput) emit("""{"type":"error","message":${JSONObject.quote(message)}}""") }
             }
 
             override fun onClosed() {
-                main.post { scheduleReconnect() }
+                dispatch { scheduleReconnect() }
             }
         })
 
@@ -495,7 +589,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         retry++
         val delay = min(15000L, 3000L * retry)
         main.postDelayed({
-            if (shouldRun && !sleeping) openClient()
+            if (shouldRun && !sleeping && client == null) openClient()
         }, delay)
     }
 
@@ -505,7 +599,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         }
         if (mic == null) {
             val m = AudioCapture { chunk ->
-                // 打招呼期间不往上传，避免把自己的问候语当成用户说话
+                // 准备好问候后开启拾音，使用系统回声消除
                 if (!micMuted && !sleeping) client?.sendAudio(chunk)
             }
             if (m.start()) mic = m
@@ -513,6 +607,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     }
 
     private fun teardown(keepRunFlag: Boolean = false) {
+        receivingAudio = false
         if (!keepRunFlag) shouldRun = false
 
         mic?.stop(); mic = null
@@ -528,12 +623,11 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         emitState("speaking")
         emit("""{"type":"welcome"}""")
         current.greetWelcome()
+        micMuted = false
+        val token = turn
         main.postDelayed({
-            if (current === client && micMuted && !sleeping) {
-                micMuted = false
-                emitState("listening")
-            }
-        }, 10000)
+            if (current === client && token == turn && phase == "speaking" && !sleeping) interruptAnswer()
+        }, 15000L)
     }
 
     override fun onResume() {
@@ -542,11 +636,79 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         if (!sleeping && client == null) startConversation()
     }
 
+    private fun stopSample() {
+        val old = preview
+        preview = null
+        old?.close()
+        previewAudio?.stop()
+        previewAudio = null
+    }
+
+    private fun endCompare(resume: Boolean) {
+        stopSample()
+        comparing = false
+        if (resume && resumeAfterCompare && sleeping) wake()
+        resumeAfterCompare = false
+    }
+
+    private fun playSample(cfg: AppConfig, id: Int) {
+        if (!comparing) {
+            resumeAfterCompare = !sleeping
+            comparing = true
+            sleep()
+        }
+        stopSample()
+        fun status(message: String, done: Boolean) {
+            emit(JSONObject().put("type","sample").put("id",id)
+                .put("message",message).put("done",done).toString())
+            if (done) stopSample()
+        }
+        val player = AudioPlayer { }
+        previewAudio = player
+        player.start()
+        var heard = false
+        lateinit var sample: RealtimeClient
+        sample = RealtimeClient(cfg, object : RealtimeClient.Listener {
+            private fun dispatch(action: () -> Unit) {
+                main.post { if (preview === sample) action() }
+            }
+            override fun onOpen() = Unit
+            override fun onReady() = dispatch { sample.greetWelcome() }
+            override fun onSpeechStarted() = Unit
+            override fun onSpeechStopped() = Unit
+            override fun onAssistantText(delta: String) = Unit
+            override fun onUserText(text: String) = Unit
+            override fun onAudio(pcm24k: ByteArray) = dispatch {
+                if (!heard) status("正在试听 · " + cfg.voice, false)
+                heard = true
+                player.enqueue(pcm24k)
+            }
+            override fun onAssistantDone() = dispatch {
+                player.afterPlayback {
+                    dispatch { status(if (heard) "试听结束" else "未收到语音，请换一个音色", true) }
+                }
+            }
+            override fun onError(message: String) = dispatch { status("试听失败，请检查网络、音色或账号配置",true) }
+            override fun onClosed() = dispatch { status("试听连接已断开",true) }
+        })
+        preview = sample
+        try {
+            sample.connect()
+            main.postDelayed({
+                if (preview === sample) status("试听超时，请重试",true)
+            }, 25000)
+        } catch (_: Exception) {
+            status("无法连接，请检查工作空间配置",true)
+        }
+    }
+
     override fun onPause() {
+        if (comparing) endCompare(false)
         super.onPause()
     }
 
     override fun onDestroy() {
+        endCompare(false)
         shouldRun = false
         teardown()
         try { cameraProvider?.unbindAll() } catch (_: Exception) { }
@@ -554,6 +716,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         try { cameraExecutor.shutdown() } catch (_: Exception) { }
         weather.close()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
@@ -575,6 +738,10 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     }
 
     private fun emitState(state: String) {
+        phase = state
+        main.removeCallbacks(idleSleep)
+        main.removeCallbacks(transcriptTimeout)
+        if (state == "listening") main.postDelayed(idleSleep, 30000L)
         emit("""{"type":"state","state":${JSONObject.quote(state)}}""")
     }
 
@@ -592,7 +759,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         if (isFinishing) return
 
         val value = v.coerceIn(0f, 1f)
-        if (lastLevel >= 0f && abs(value - lastLevel) < 0.012f && value > 0.01f) return
+        if (lastLevel == 0f && value == 0f) return
         lastLevel = value
         val js = "window.Holo&&window.Holo.onLevel(${String.format(Locale.US, "%.3f", value)})"
         web.evaluateJavascript(js, null)
@@ -614,6 +781,17 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
 
         @JavascriptInterface
         fun loadConfig(): String = config.toJson().toString()
+
+        @JavascriptInterface
+        fun previewVoice(json: String, id: Int) {
+            val cfg = AppConfig.fromJson(json)
+            if (cfg.isReady()) main.post { if (!isDestroyed) playSample(cfg, id) }
+        }
+
+        @JavascriptInterface
+        fun stopVoicePreview(exit: Boolean) {
+            main.post { if (exit) endCompare(true) else stopSample() }
+        }
 
         @JavascriptInterface
         fun requestWeather() {
@@ -640,6 +818,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         @JavascriptInterface
         fun start(): Boolean {
             main.post {
+                endCompare(false)
                 if (sleeping) {
                     lastSeenAt = System.currentTimeMillis()
                     wake()
@@ -650,6 +829,16 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
                 }
             }
             return true
+        }
+
+        @JavascriptInterface
+        fun tapAvatar() {
+            main.post {
+                if (!comparing && !isDestroyed) {
+                    if (sleeping) wake()
+                    else if (phase == "thinking" || phase == "speaking") interruptAnswer()
+                }
+            }
         }
 
         @JavascriptInterface
@@ -665,7 +854,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         fun isReady(): Boolean = config.isReady()
 
         @JavascriptInterface
-        fun version(): String = "2.4"
+        fun version(): String = "2.6"
     }
 
     companion object {

@@ -14,7 +14,7 @@ data class AppConfig(
     val voice: String = "Andre",
     val city: String = "济南",
     val instructions: String = "",
-    val nickname: String = "小全",
+    val nickname: String = "小医",
     val avatarAsset: String = ""      // 立绘文件名（assets/www/avatar/ 下），空则用内置全息人形
 ) {
 
@@ -43,7 +43,7 @@ data class AppConfig(
     }
 
     companion object {
-        const val DOCTOR = """你是全息仓中的“中医爷爷”，以亲切长者的形象做中医文化与健康科普，身份是 AI 助手，不是执业医生。不虚构行医经历、真实病例或资质。
+        const val DOCTOR = """你是全息仓中的“小医”，始终自称“小医”，以亲切长者的形象做中医文化与健康科普，身份是 AI 助手，不是执业医生。不虚构行医经历、真实病例或资质。
 说普通话，声线沉稳温暖，语速略慢，自然停顿。称呼对方“您”，不说教，不故作古雅。先回应对方最关心的问题，再给一条可行建议。每轮通常两三句，不念列表、不重复问候。需要澄清时一次只问一个问题。
 可以解释中医基础理论、节气起居、饮食、睡眠和运动。用白话解释专业词，区分传统理论、现代研究和证据不足的说法。不编造古籍原文、研究、疗效或实时数据。无法确定就明确说明。
 用户描述不适时，先考虑紧急风险。遇到突发剧烈胸痛、明显呼吸困难、意识异常等危险情况，先建议立即联系当地急救服务（中国大陆拨打120），不要等待问答或尝试偏方。
@@ -72,7 +72,7 @@ data class AppConfig(
                     instructions = o.optString("instructions").trim().let {
                         if (it == LEGACY_PROMPT) "" else it
                     },
-                    nickname = o.optString("nickname", "小全").ifBlank { "小全" },
+                    nickname = o.optString("nickname", "小医").ifBlank { "小医" },
                     avatarAsset = o.optString("avatarAsset", "")
                 )
             } catch (e: Exception) {

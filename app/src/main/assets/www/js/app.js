@@ -92,19 +92,20 @@
     sleep: '休眠中',
     connecting: '连接中',
     reconnecting: '重连中',
-    listening: '在听',
+    listening: '聆听中',
     thinking: '思考中',
     speaking: '说话中',
     error: '出错了'
   };
 
   var STATE_HINT = {
-    sleep: '走近一点，我就醒了',
+    sleep: '点击小医，或离开后重新靠近',
     idle: '说句话，试着和我聊聊'
   };
 
   function setState(s) {
     if (s === 'sleep' || s === 'connecting') {
+      clearTimeout(clearTimer);
       aiText = userText = '';
       renderCaption();
     }
@@ -116,7 +117,7 @@
 
     var hint = STATE_HINT[s];
     if (hint) {
-      el.hint.textContent = hint;
+      el.hint.textContent = s==='sleep' && activeAsset==='cat.png' ? '点击毛球，或离开后重新靠近' : hint;
       el.hint.classList.add('show');
     } else {
       el.hint.classList.remove('show');
@@ -166,6 +167,39 @@
 
   // ------------------------------------------------------------ 配置
 
+  var choice=document.getElementById('sample-voice');
+  var play=document.getElementById('sample-play');
+  var notice=document.getElementById('sample-status');
+  var sampleId=0, sampling=false;
+  function candidate(){ return choice.value || el.voice.value.trim(); }
+  function resetSample(message) {
+    sampleId++;
+    if (sampling && bridge && bridge.stopVoicePreview) bridge.stopVoicePreview(false);
+    sampling=false;
+    play.textContent='试听';
+    notice.textContent=message;
+  }
+  choice.addEventListener('change',function(){
+    resetSample('试听将暂停对话并使用百炼额度。选用后请保存。');
+  });
+  play.addEventListener('click',function(){
+    if(sampling){ resetSample('已停止试听'); return; }
+    var cfg=currentConfig();
+    cfg.voice=candidate();
+    if(!bridge || !bridge.previewVoice){ notice.textContent='请在全息仓新版应用中试听'; return; }
+    if(!cfg.apiKey || !cfg.workspaceId || !cfg.voice){ notice.textContent='请先填写工作空间、密钥和音色'; return; }
+    sampling=true;
+    play.textContent='停止试听';
+    notice.textContent='正在连接 · '+cfg.voice;
+    try { bridge.previewVoice(JSON.stringify(cfg),++sampleId); }
+    catch(e){ resetSample('无法开始试听，请重试'); }
+  });
+  document.getElementById('sample-use').addEventListener('click',function(){
+    if(!candidate())return;
+    el.voice.value=candidate();
+    resetSample('已选 '+el.voice.value+'，点击“保存并开始”后生效');
+  });
+
   function openSettings(prefill) {
     // 面板已经打开时不要重置输入，否则用户正在输入的内容会被清空
     if (!el.sheet.classList.contains('hidden')) return;
@@ -177,6 +211,9 @@
     el.region.value = cfg.region || 'cn-beijing';
     document.getElementById('f-city').value = cfg.city || '济南';
     el.voice.value = cfg.voice || 'Andre';
+    choice.value=el.voice.value;
+    if(choice.selectedIndex===-1)choice.value='';
+    resetSample('试听将暂停对话并使用百炼额度。选用后请保存。');
     el.instructions.value = cfg.instructions || '';
     showTip('提示：长按屏幕 5 秒可重新打开此面板。Key 仅保存在本机，请勿在公共设备上使用长期 Key。', false);
     el.sheet.classList.remove('hidden');
@@ -191,6 +228,7 @@
   }
 
   function closeSettings() {
+    resetSample('');
     el.sheet.classList.add('hidden');
   }
 
@@ -244,6 +282,7 @@
 
   el.cancel.addEventListener('click', function () {
     closeSettings();
+    if(bridge && bridge.stopVoicePreview)bridge.stopVoicePreview(true);
     // 没配置好就关掉面板的，1 分钟内不要再自动弹出打断用户
     if (!loadedConfig || !loadedConfig.apiKey) {
       suppressUntil = Date.now() + 60000;
@@ -259,6 +298,12 @@
   }
 
   // 长按 5 秒打开配置
+  // The avatar canvas is replaced when switching characters. Delegate taps to the document.
+  document.addEventListener('click',function(e){
+    if(!e.target || e.target.id!=='stage' || !el.sheet.classList.contains('hidden'))return;
+    if(state!=='sleep' && state!=='speaking' && state!=='thinking')return;
+    if(bridge && bridge.tapAvatar)bridge.tapAvatar();
+  });
   var pressTimer = null;
   document.addEventListener('touchstart', function (e) {
     if (e.target.closest && e.target.closest('.sheet')) return;
@@ -298,7 +343,20 @@
       }
 
       switch (msg.type) {
+        case 'sample':
+          if(msg.id===sampleId){
+            notice.textContent=msg.message;
+            if(msg.done){sampling=false;play.textContent='试听';}
+          }
+          break;
         case 'weather': Weather.update(msg); break;
+        case 'interrupted':
+          clearTimeout(clearTimer);
+          aiText=userText='';
+          renderCaption();
+          stage.setLevel(0);
+          setState('listening');
+          break;
         case 'welcome':
           if (stage.greet) stage.greet();
           break;
@@ -374,7 +432,7 @@
     var lv = m ? parseFloat(m[1]) : 0.8;
     setState('speaking');
     setInterval(function(){stage.setLevel(lv*Math.abs(Math.sin(performance.now()*.012)));},33);
-    aiText = '您好，我是中医爷爷，欢迎来聊聊。';
+    aiText = '您好，我是小医，欢迎来聊聊。';
     renderCaption();
   }
 })();

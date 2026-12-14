@@ -1,7 +1,7 @@
 // Open-Meteo WMO codes. All configured cities use China Standard Time.
 (function(){
   const el=id=>document.getElementById(id);
-  let city, reading, failed=false, timer;
+  let city, reading, error, timer, clock, backupError;
   const key='a1Weather';
   function label(n){
     if(n===0)return '晴';
@@ -18,31 +18,61 @@
     if([95,96,99].includes(n))return '雷雨';
     return '天气未知';
   }
+  function now(){
+    return clock ? clock.base + performance.now() - clock.tick : Date.now();
+  }
+  function validData(r){
+    return r && Number.isFinite(r.temperature) && r.temperature>=-90 && r.temperature<=65 &&
+      Number.isFinite(r.time) && (Number.isInteger(r.code)||!!r.summary);
+  }
   function render(){
-    const d=new Date(Date.now()+28800000);
+    const t=now(), d=new Date(t+28800000);
     el('weather-date').textContent=(d.getUTCMonth()+1)+'月'+d.getUTCDate()+'日 周'+'日一二三四五六'[d.getUTCDay()];
-    const age=reading?Date.now()-reading.time*1000:Infinity;
+    const age=reading?t-reading.time*1000:Infinity;
     const valid=age<7200000&&age>=-900000;
     el('temperature').textContent=(valid?Math.round(reading.temperature):'--')+'°C';
-    el('weather-detail').textContent=city+' · '+(valid?label(reading.code):failed||reading?'暂无数据':'更新中');
-    el('weather-credit').textContent=(valid&&(failed||age>2100000)?'缓存 · ':'')+'Open-Meteo';
+    const desc=valid?(reading.summary||label(reading.code)):(error||(reading?'时间异常':'更新中'));
+    el('weather-detail').textContent=city+' · '+desc;
+    el('weather-credit').textContent=valid?
+      ((error||reading.cached||age>2100000?'缓存 · ':'')+(reading.source||'Open-Meteo')):
+      (backupError?'备用 · '+backupError:error?'稍后重试':'');
+  }
+  function schedule(delay){
+    clearInterval(timer);
+    timer=setInterval(refresh,delay);
   }
   function refresh(){
     const bridge=window.HoloBridge;
-    if(bridge&&bridge.requestWeather)bridge.requestWeather();
-    else {failed=true;render()}
+    if(bridge&&bridge.requestWeather){
+      try{bridge.requestWeather();return}catch(e){}
+    }
+    error=bridge?'调用失败':'仅设备可用';render();
   }
   window.Weather={
     start(name){
-      city=name||'济南';reading=null;failed=false;
-      try{const old=JSON.parse(localStorage.getItem(key));if(old&&old.city===city)reading=old}catch(e){}
-      render();refresh();clearInterval(timer);timer=setInterval(refresh,900000);
+      city=name||'济南';reading=null;error=backupError='';
+      try{
+        const old=JSON.parse(localStorage.getItem(key));
+        if(validData(old)&&old.city===city)reading={...old,cached:true};
+      }catch(e){}
+      render();schedule(60000);refresh();
     },
     update(msg){
       if(msg.city!==city)return;
-      failed=!!msg.failed||!Number.isFinite(msg.temperature)||!Number.isFinite(msg.time)||!Number.isInteger(msg.code);
-      if(!failed){reading=msg;try{localStorage.setItem(key,JSON.stringify(msg))}catch(e){}}
-      render();
+      error=backupError='';
+      if(msg.failed||!validData(msg)){
+        error=msg.reason||'暂无数据';backupError=msg.backupReason||'';
+      }else{
+        if(Number.isFinite(msg.serverTime))clock={base:msg.serverTime*1000,tick:performance.now()};
+        const age=now()-msg.time*1000;
+        if(age>=7200000||age< -900000){
+          error='时间异常';
+        }else{
+          reading=msg;
+          try{localStorage.setItem(key,JSON.stringify(msg))}catch(e){}
+        }
+      }
+      render();schedule(error?60000:900000);
     }
   };
   setInterval(render,60000);

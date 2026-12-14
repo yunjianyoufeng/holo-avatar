@@ -2,38 +2,27 @@ package com.holo.avatar
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
+import android.os.SystemClock
 import android.media.AudioTrack
 import android.util.Log
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
-import kotlin.math.min
+import java.util.ArrayDeque
 
-/**
- * 扬声器播放：24kHz / 单声道 / PCM16 流式播放。
- *
- * - 队列化，收到一段播一段，不做整段缓存（低延迟）
- * - 播放前计算 RMS 作为口型包络，30Hz 上报
- * - flush() 用于打断：清空队列并立刻静音
- */
+/** 24 kHz mono PCM16. Advance the mouth against the output playhead. */
 class AudioPlayer(private val onLevel: (Float) -> Unit) {
-
-    private val queue = LinkedBlockingQueue<ByteArray>()
-    private val alive = AtomicBoolean(false)
-
+    private class Block(val pcm: ByteArray, var offset: Int = 0)
+    private class Window(val end: Long, val level: Float)
+    private val queue = ArrayDeque<Block>()
+    private val windows = ArrayDeque<Window>()
     private var track: AudioTrack? = null
     private var writerThread: Thread? = null
-    private var levelThread: Thread? = null
-
-    @Volatile
-    private var level = 0f
-
-    @Volatile
+    private var written = 0L
+    private var drained: (() -> Unit)? = null
     private var playing = false
+    private var lastLevel = 0f
+    private var lastTick = 0L
 
-    fun start() {
-        if (alive.get()) return
+    @Synchronized fun start() {
+        if (track != null) return
 
         val minBuf = AudioTrack.getMinBufferSize(
             RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -70,114 +59,107 @@ class AudioPlayer(private val onLevel: (Float) -> Unit) {
         }
 
         track = t
-        alive.set(true)
-
-        writerThread = Thread({ writeLoop() }, "holo-spk").apply { start() }
-        levelThread = Thread({ levelLoop() }, "holo-level").apply { start() }
-    }
-
-    private fun writeLoop() {
-        val t = track ?: return
-        while (alive.get()) {
-            val chunk = try {
-                queue.take()
-            } catch (e: InterruptedException) {
-                break
-            }
-            if (chunk.isEmpty()) continue
-
-            if (!playing) {
-                try {
-                    t.play()
-                    playing = true
-                } catch (e: Exception) {
-                    Log.e(TAG, "play failed", e)
+        writerThread = Thread({
+            try {
+                while (pump(t)) {
+                    val idle = synchronized(this@AudioPlayer) { windows.isEmpty() && queue.isEmpty() }
+                    Thread.sleep(if (idle) 20L else 6L)
+                }
+            } catch (_: InterruptedException) {
+                // stopped
+            } catch (e: Exception) {
+                Log.e(TAG, "audio output failed", e)
+                synchronized(this@AudioPlayer) {
+                    if (track === t) this@AudioPlayer.stop()
                 }
             }
-
-            level = rms(chunk)
-
-            try {
-                t.write(chunk, 0, chunk.size)
-            } catch (e: Exception) {
-                Log.e(TAG, "write failed", e)
-            }
-        }
-
-        try {
-            if (playing) t.stop()
-        } catch (e: Exception) { }
-        playing = false
+        }, "holo-spk").apply { start() }
     }
 
-    /** 33ms 上报一次口型量，带衰减保证嘴能闭上 */
-    private fun levelLoop() {
-        while (alive.get()) {
-            val v = level
-            level *= 0.55f          // 无新数据时快速衰减
-            onLevel(min(1f, v))
-            try {
-                Thread.sleep(33)
-            } catch (e: InterruptedException) {
-                break
+    // Never hold the lock across a blocking write. A flush resets both frame counters.
+    @Synchronized private fun pump(t: AudioTrack): Boolean {
+        if (track !== t) return false
+        if (!playing && queue.isNotEmpty()) {
+            t.play()
+            playing = true
+        }
+        if (playing) {
+            while (queue.isNotEmpty()) {
+                val b = queue.first
+                val size = minOf(RATE / 50 * 2, b.pcm.size - b.offset)
+                val n = t.write(b.pcm, b.offset, size, AudioTrack.WRITE_NON_BLOCKING)
+                check(n >= 0) { "AudioTrack error $n" }
+                if (n == 0) break
+                written += n / 2
+                windows.addLast(Window(written, rms(b.pcm, b.offset, n)))
+                b.offset += n
+                if (b.offset == b.pcm.size) queue.removeFirst()
+            }
+            val head = t.playbackHeadPosition.toLong() and 0xffffffffL
+            while (windows.isNotEmpty() && windows.first.end <= head) windows.removeFirst()
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastTick >= 18) {
+                // One 20 ms lookahead compensates for the WebView render frame.
+                val v = windows.firstOrNull { it.end > head + RATE / 50 }?.level
+                    ?: windows.peekFirst()?.level ?: 0f
+                if (v > 0f || lastLevel > 0f) onLevel(v)
+                lastLevel = v
+                lastTick = now
             }
         }
-        onLevel(0f)
+        if (queue.isEmpty() && windows.isEmpty() && drained != null) {
+            val done = drained
+            drained = null
+            lastLevel = 0f
+            onLevel(0f)
+            done?.invoke()
+        }
+        return true
     }
 
-    private fun rms(pcm: ByteArray): Float {
-        if (pcm.size < 2) return 0f
+    private fun rms(pcm: ByteArray, start: Int, size: Int): Float {
         var sum = 0.0
-        var count = 0
-        var i = 0
-        while (i + 1 < pcm.size) {
-            val v = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toInt()
-            sum += (v * v).toDouble()
-            count++
+        var i = start
+        while (i + 1 < start + size) {
+            val v = (pcm[i+1].toInt() shl 8) or (pcm[i].toInt() and 255)
+            sum += v.toDouble() * v
             i += 2
         }
-        if (count == 0) return 0f
-        val r = Math.sqrt(sum / count) / 32768.0
-        return (abs(r) * 4.0).toFloat().coerceIn(0f, 1f)
+        return (Math.sqrt(sum / (size / 2)) / 8192.0).toFloat().coerceIn(0f, 1f)
     }
 
-    fun enqueue(pcm: ByteArray) {
-        if (!alive.get() || pcm.isEmpty()) return
-        if (queue.size > 60) queue.clear()   // 防止积压导致延迟膨胀
-        queue.offer(pcm)
+    @Synchronized fun enqueue(pcm: ByteArray) {
+        if (track != null && pcm.isNotEmpty() && pcm.size % 2 == 0) queue.addLast(Block(pcm))
     }
 
-    /** 打断：清空待播数据并立刻停声 */
-    fun flush() {
+    @Synchronized fun busy(): Boolean = queue.isNotEmpty() || windows.isNotEmpty()
+
+    @Synchronized fun afterPlayback(done: () -> Unit) {
+        if (track == null) done() else drained = done
+    }
+
+    @Synchronized fun flush() {
         queue.clear()
-        level = 0f
-        val t = track ?: return
-        try {
-            if (playing) {
-                t.pause()
-                t.flush()
-                t.play()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "flush failed", e)
+        windows.clear()
+        written = 0L
+        drained = null
+        lastLevel = 0f
+        onLevel(0f)
+        if (playing) {
+            playing = false
+            track?.pause()
+            track?.flush()
         }
     }
 
-    fun stop() {
-        alive.set(false)
-        queue.clear()
+    @Synchronized fun stop() {
+        val pending = drained
+        flush()
         writerThread?.interrupt()
-        levelThread?.interrupt()
         writerThread = null
-        levelThread = null
-
-        try {
-            track?.pause()
-            track?.flush()
-            track?.release()
-        } catch (e: Exception) { }
+        track?.release()
         track = null
-        playing = false
+        pending?.invoke()
     }
 
     companion object {

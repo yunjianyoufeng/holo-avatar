@@ -75,7 +75,7 @@ class RealtimeClient(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
-                    handleEvent(JSONObject(text))
+                    if (!closedByUser) handleEvent(JSONObject(text))
                 } catch (e: Exception) {
                     Log.w(TAG, "bad event: $text", e)
                 }
@@ -84,7 +84,7 @@ class RealtimeClient(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.e(TAG, "ws failure: ${t.message}", t)
                 ready = false
-                listener.onError(t.message ?: "连接失败")
+                if (!closedByUser) listener.onError(t.message ?: "连接失败")
                 if (!closedByUser) listener.onClosed()
             }
 
@@ -97,7 +97,16 @@ class RealtimeClient(
     }
 
     /** 建立连接后按服务端事件推进，session.created 到达即下发会话配置 */
-    private fun handleEvent(o: JSONObject) {
+    private var inputId = ""
+    private var responseId = ""
+    private var mutedTurn = false
+    private var waitingText = false
+    private var speakingUser = false
+    private val pending = ArrayList<JSONObject>()
+    private var pendingBytes = 0
+
+    // Hold early output until the transcript distinguishes a command from a question.
+    @Synchronized private fun handleEvent(o: JSONObject) {
         when (val type = o.optString("type")) {
 
             "session.created" -> sendSessionUpdate()
@@ -107,28 +116,49 @@ class RealtimeClient(
                 listener.onReady()
             }
 
-            "input_audio_buffer.speech_started" -> listener.onSpeechStarted()
-
-            "input_audio_buffer.speech_stopped" -> listener.onSpeechStopped()
-
-            "response.audio.delta" -> {
-                val b64 = o.optString("delta")
-                if (b64.isNotEmpty()) {
-                    try {
-                        listener.onAudio(Base64.decode(b64, Base64.DEFAULT))
-                    } catch (e: Exception) {
-                        Log.w(TAG, "audio decode failed", e)
-                    }
-                }
+            "input_audio_buffer.speech_started" -> {
+                inputId = o.optString("item_id")
+                responseId = ""
+                mutedTurn = false
+                speakingUser = true
+                waitingText = true
+                pending.clear()
+                pendingBytes = 0
+                listener.onSpeechStarted()
             }
-
-            "response.audio_transcript.delta" ->
-                listener.onAssistantText(o.optString("delta"))
-
-            "response.done" -> listener.onAssistantDone()
-
-            "conversation.item.input_audio_transcription.completed" ->
-                listener.onUserText(o.optString("transcript"))
+            "input_audio_buffer.speech_stopped" -> {
+                if (!currentInput(o)) return
+                speakingUser = false
+                if (!mutedTurn) listener.onSpeechStopped()
+            }
+            "response.created" -> {
+                if (speakingUser) return
+                responseId = o.optJSONObject("response")?.optString("id").orEmpty()
+                if (mutedTurn) cancelResponse()
+            }
+            "response.audio.delta", "response.audio_transcript.delta", "response.done" -> {
+                val id = if (type == "response.done") o.optJSONObject("response")?.optString("id")
+                    else o.optString("response_id")
+                if (mutedTurn || speakingUser || responseId.isEmpty() || responseId != id) return
+                if (type == "response.done") responseId = ""
+                if (waitingText) {
+                    pendingBytes += o.optString("delta").length
+                    if (pendingBytes > 1500000) {
+                        silence()
+                        listener.onUserText("")
+                    } else pending.add(o)
+                } else output(o)
+            }
+            "conversation.item.input_audio_transcription.completed",
+            "conversation.item.input_audio_transcription.failed" -> {
+                if (!currentInput(o) || mutedTurn || !waitingText) return
+                waitingText = false
+                val text = o.optString("transcript").trim()
+                if (command(text) != null || text.isBlank()) silence()
+                listener.onUserText(text)
+                if (!mutedTurn) pending.forEach { output(it) }
+                pending.clear()
+            }
 
             "error" -> {
                 val msg = o.optJSONObject("error")?.optString("message") ?: "未知错误"
@@ -138,6 +168,28 @@ class RealtimeClient(
 
             else -> Log.v(TAG, "event: $type")
         }
+    }
+
+    private fun currentInput(o: JSONObject): Boolean =
+        inputId.isEmpty() || o.optString("item_id", inputId) == inputId
+
+    private fun output(o: JSONObject) {
+        when (o.optString("type")) {
+            "response.audio.delta" -> {
+                val data = o.optString("delta")
+                if (data.isNotEmpty()) listener.onAudio(Base64.decode(data, Base64.DEFAULT))
+            }
+            "response.audio_transcript.delta" -> listener.onAssistantText(o.optString("delta"))
+            "response.done" -> listener.onAssistantDone()
+        }
+    }
+
+    @Synchronized fun silence() {
+        mutedTurn = true
+        waitingText = false
+        pending.clear()
+        if (responseId.isNotEmpty()) cancelResponse()
+        responseId = ""
     }
 
     private fun sendSessionUpdate() {
@@ -182,7 +234,7 @@ class RealtimeClient(
 
     /**
      * 唤醒问候：让模型主动说一句欢迎语。
-     * 设备没有系统 TTS 时用这个兜底。
+     * 试听使用同一合成链路。
      */
     fun greetWelcome() {
         if (!ready) return
@@ -193,7 +245,7 @@ class RealtimeClient(
                 put("role", "user")
                 put("content", org.json.JSONArray().put(JSONObject().apply {
                     put("type", "input_text")
-                    put("text", if (cfg.avatarAsset == "cat.png") "请只说：您好，我是毛球，欢迎来聊聊。" else "请只用普通话温和地说：您好，我是中医爷爷，想聊聊养生，还是了解中医知识？")
+                    put("text", if (cfg.avatarAsset == "cat.png") "请只说：您好，我是毛球，欢迎来聊聊。" else "请只用普通话温和地说：您好，我是小医，想聊聊养生，还是了解中医知识？")
                 }))
             })
         }
@@ -209,6 +261,18 @@ class RealtimeClient(
     }
 
     companion object {
+        fun command(text: String): String? {
+            val words = text.filter { it.isLetterOrDigit() }
+                .removePrefix("小医").removePrefix("小一").removePrefix("小依").removePrefix("小易").removePrefix("小艺")
+                .removePrefix("请").removeSuffix("谢谢")
+            return when (words) {
+                "休息吧", "休息一下", "去休息吧", "结束对话", "结束本次对话", "进入休眠", "休眠" -> "sleep"
+                "停", "停下", "停一下", "先停一下", "停止", "暂停", "暂停一下", "停止回答",
+                "停止说话", "别说了", "不用说了", "可以了", "打住" -> "stop"
+                else -> null
+            }
+        }
+
         private const val TAG = "HoloRealtime"
     }
 }

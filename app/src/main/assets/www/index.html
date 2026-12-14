@@ -46,10 +46,11 @@
   <div id="settings" class="sheet hidden">
     <div class="sheet-inner">
       <h2>设备配置</h2>
+      <p class="tip">点击人物或说“停一下”可打断回答。说“小医，休息吧”结束对话。聆听时 30 秒无交互会自动休眠，点击人物可唤醒。</p>
 
       <label for="f-avatar">数字人形象</label>
       <select id="f-avatar">
-        <option value="a1">中医爷爷</option>
+        <option value="a1">小医</option>
         <option value="cat.png">毛球</option>
       </select>
 
@@ -67,8 +68,25 @@
 
       <label for="f-city">天气城市（中国大陆）</label>
       <input id="f-city" maxlength="24" placeholder="济南" autocomplete="off">
-      <p class="tip">天气来自 Open-Meteo，每 15 分钟刷新。仅用于非商业测试。</p>
-      <label for="f-voice">音色 · 默认 Andre 沉稳男声</label>
+      <p class="tip">济南支持备用天气来源，每 15 分钟刷新。仅用于非商业测试。</p>
+      <label for="sample-voice">音色试听</label>
+      <select id="sample-voice">
+        <option value="Andre">安德雷 · 沉稳自然 / Andre</option>
+        <option value="Zane">泽恩 · 磁性 / Zane</option>
+        <option value="Dolce">多尔切 · 慵懒大叔 / Dolce</option>
+        <option value="Bodega">博德加 · 热情大叔 / Bodega</option>
+        <option value="Jakub">雅克 · 文艺磁性 / Jakub</option>
+        <option value="Raymond">林川野 · 清亮 / Raymond</option>
+        <option value="Ryan">甜茶 · 富有表现力 / Ryan</option>
+        <option value="Tina">甜甜 · 温暖 / Tina</option>
+        <option value="">自定义 · 试听下方输入的音色</option>
+      </select>
+      <div class="row">
+        <button type="button" id="sample-play">试听</button>
+        <button type="button" id="sample-use">选用此音色</button>
+      </div>
+      <p class="tip" id="sample-status" role="status">试听将暂停对话并使用百炼额度。选用后请保存。</p>
+      <label for="f-voice">待保存音色 · 可输入自定义名称</label>
       <input id="f-voice" type="text" placeholder="Andre" autocomplete="off">
 
       <label>补充偏好（保留内置角色与健康科普边界）</label>
