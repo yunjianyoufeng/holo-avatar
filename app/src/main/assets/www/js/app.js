@@ -48,8 +48,37 @@
       '<div class="tag-col right">' + build(TAG_RIGHT) + '</div>';
   })();
 
-  var stage = new AvatarStage(document.getElementById('stage'));
-  stage.start();
+  var stage, activeAsset, welcomeTimer;
+  var avatarField = document.getElementById('f-avatar');
+  function mountAvatar(asset) {
+    var doctor = asset !== 'cat.png' && typeof window.createDoctor === 'function';
+    var next = doctor ? 'a1' : 'cat.png';
+    if (stage && next === activeAsset) return;
+    var canvas = document.getElementById('stage');
+    if (stage) {
+      stage.stop();
+      if (stage.resize) window.removeEventListener('resize', stage.resize);
+      var fresh = canvas.cloneNode(false);
+      canvas.parentNode.replaceChild(fresh, canvas);
+      canvas = fresh;
+    }
+    activeAsset = next;
+    document.body.classList.toggle('doctor',doctor);
+    document.body.classList.toggle('light',!doctor);
+    try {
+      var instance = doctor ? window.createDoctor(canvas) : new AvatarStage(canvas);
+      stage = instance;
+      stage.setState(state);
+      var ready = stage.start();
+      if (doctor) ready.catch(function(err){
+        if(stage===instance) {console.warn(err); mountAvatar('cat.png');}
+      });
+    } catch(err) {
+      if (!doctor) throw err;
+      console.warn(err);
+      mountAvatar('cat.png');
+    }
+  }
 
   var state = 'idle';
   var aiText = '';
@@ -75,6 +104,14 @@
   };
 
   function setState(s) {
+    if (s !== 'speaking') {
+      clearInterval(welcomeTimer);
+      welcomeTimer = null;
+    }
+    if (s === 'sleep' || s === 'connecting') {
+      aiText = userText = '';
+      renderCaption();
+    }
     state = s;
     stage.setState(s);
 
@@ -112,6 +149,7 @@
     html += escapeHtml(text);
     el.caption.innerHTML = html;
     el.caption.classList.add('show');
+    el.caption.scrollTop = el.caption.scrollHeight;
   }
 
   function escapeHtml(s) {
@@ -137,6 +175,7 @@
     if (!el.sheet.classList.contains('hidden')) return;
 
     var cfg = prefill || {};
+    avatarField.value = cfg.avatarAsset === 'cat.png' ? 'cat.png' : 'a1';
     el.workspace.value = cfg.workspaceId || '';
     el.key.value = cfg.apiKey || '';
     el.region.value = cfg.region || 'cn-beijing';
@@ -160,6 +199,7 @@
 
   function currentConfig() {
     return {
+      avatarAsset: avatarField.value,
       workspaceId: el.workspace.value.trim(),
       apiKey: el.key.value.trim(),
       region: el.region.value,
@@ -192,8 +232,10 @@
         showTip('保存失败，请重试', true);
         return;
       }
+      loadedConfig = cfg;
+      mountAvatar(cfg.avatarAsset);
       closeSettings();
-      setState('connecting');
+      if (state === 'sleep' || state === 'idle') setState('connecting');
       bridge.start();
     } else {
       showTip('未检测到原生接口，无法启动', true);
@@ -239,7 +281,12 @@
 
   window.Holo = {
     onLevel: function (v) {
-      stage.setLevel(v);
+      if (!welcomeTimer) stage.setLevel(v);
+    },
+
+    // 人脸横向位置（0~1），驱动视线跟随
+    onFace: function (x) {
+      stage.setGaze(x);
     },
 
     onEvent: function (json) {
@@ -251,6 +298,20 @@
       }
 
       switch (msg.type) {
+        case 'welcome':
+          if (stage.greet) stage.greet();
+          break;
+        case 'localVoice':
+          clearInterval(welcomeTimer);
+          welcomeTimer = null;
+          if (msg.active && state === 'speaking') {
+            var startTime = performance.now();
+            welcomeTimer = setInterval(function(){
+              var t = (performance.now()-startTime)/1000;
+              stage.setLevel(.55*Math.pow(Math.sin(t*12),2));
+            },33);
+          }
+          break;
         case 'state':
           if (msg.state === 'need_config') {
             if (Date.now() > suppressUntil) openSettings(loadedConfig);
@@ -264,6 +325,7 @@
           break;
 
         case 'caption':
+          clearTimeout(clearTimer);
           if (msg.role === 'user') {
             userText = msg.text;
             aiText = '';
@@ -287,6 +349,7 @@
 
   function boot() {
     if (!bridge) {
+      mountAvatar('a1');
       setState('idle');
       el.hint.textContent = '预览模式（未在柜子 App 内运行）';
       el.hint.classList.add('show');
@@ -302,6 +365,7 @@
       }
     }
 
+    mountAvatar(loadedConfig && loadedConfig.avatarAsset);
     if (loadedConfig && loadedConfig.apiKey && loadedConfig.workspaceId) {
       // 有配置：先休眠，等人走近由原生唤醒（不再自动连接）
       setState('sleep');
@@ -311,16 +375,15 @@
     }
   }
 
-  setState('idle');
   boot();
 
   // 预览用：index.html?demo=1 看"说话中"的样子，?demo=0.3 可指定张口量
-  if (location.search.indexOf('demo') >= 0) {
+  if (!bridge && location.search.indexOf('demo') >= 0) {
     var m = /demo=([0-9.]+)/.exec(location.search);
     var lv = m ? parseFloat(m[1]) : 0.8;
     setState('speaking');
-    stage.setLevel(lv);
-    aiText = '你好，我是这里的全息讲解员，有什么想了解的可以直接问我。';
+    setInterval(function(){stage.setLevel(lv*Math.abs(Math.sin(performance.now()*.012)));},33);
+    aiText = '您好，我是中医爷爷，欢迎来聊聊。';
     renderCaption();
   }
 })();

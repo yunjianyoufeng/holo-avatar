@@ -81,6 +81,13 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     @Volatile
     private var lastSeenAt = 0L
 
+    // 视线跟随
+    @Volatile
+    private var lastGazeAt = 0L
+
+    @Volatile
+    private var lastGazeX = 0.5f
+
     @Volatile
     private var lastAnalyzed = 0L
 
@@ -332,12 +339,26 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         val best = faces.maxByOrNull { it.boundingBox.width() }
         if (best == null) {
             presenceStart = 0L
+            // 一段时间没人，视线回正
+            if (now - lastGazeAt > 1500 && lastGazeX != 0.5f) {
+                lastGazeX = 0.5f
+                emitGaze(0.5f)
+            }
             return
         }
 
         val ratio = best.boundingBox.width().toFloat() / imageWidth.toFloat()
         val yaw = best.headEulerAngleY
         val facing = abs(yaw) <= MAX_YAW
+
+        // 视线跟随：把人脸中心的横向位置（0~1）传给页面
+        // 太远的人脸（占比过小）不参与，避免远处路人把视线带偏
+        val faceX = best.boundingBox.centerX().toFloat() / imageWidth.toFloat()
+        if (ratio >= 0.05f && now - lastGazeAt > 120 && abs(faceX - lastGazeX) > 0.012f) {
+            lastGazeAt = now
+            lastGazeX = faceX
+            emitGaze(faceX)
+        }
 
         if (ratio >= FACE_RATIO && facing) {
             if (presenceStart == 0L) presenceStart = now
@@ -501,6 +522,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
 
     private fun teardown(keepRunFlag: Boolean = false) {
         if (!keepRunFlag) shouldRun = false
+        tts?.stop()
         mic?.stop(); mic = null
         speaker?.stop(); speaker = null
         client?.close(); client = null
@@ -527,16 +549,27 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         }
     }
 
+    private fun greetingText() = if (config.avatarAsset == "cat.png") "您好，我是毛球，欢迎来聊聊。" else GREETING
+
     private fun greet() {
+        if (sleeping || !shouldRun || !micMuted) return
         emitState("speaking")
-        emitCaption("assistant", GREETING)
+        emit("""{"type":"welcome"}""")
 
         val t = tts
         if (ttsReady && t != null) {
             t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
+                override fun onStart(utteranceId: String?) {
+                    main.post {
+                        if (!sleeping && micMuted) {
+                            emitCaption("assistant", greetingText())
+                            emit("""{"type":"localVoice","active":true}""")
+                        }
+                    }
+                }
                 override fun onDone(utteranceId: String?) {
                     main.post {
+                        if (sleeping || !micMuted) return@post
                         micMuted = false
                         emitState("listening")
                     }
@@ -547,7 +580,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
                     main.post { fallbackGreeting() }
                 }
             })
-            val r = t.speak(GREETING, TextToSpeech.QUEUE_FLUSH, null, "holo_greet")
+            val r = t.speak(greetingText(), TextToSpeech.QUEUE_FLUSH, null, "holo_greet")
             if (r == TextToSpeech.SUCCESS) return
         }
         fallbackGreeting()
@@ -555,6 +588,8 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
 
     /** 没有 TTS 引擎时，让云端说这句问候 */
     private fun fallbackGreeting() {
+        if (sleeping || !micMuted) return
+        emit("""{"type":"localVoice","active":false}""")
         client?.greetWelcome()
         main.postDelayed({
             if (micMuted) {
@@ -628,6 +663,17 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         web.evaluateJavascript(js, null)
     }
 
+    /** 把人脸横向位置（0~1，0.5 为正中）传给页面，驱动视线跟随 */
+    private fun emitGaze(x: Float) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { emitGaze(x) }
+            return
+        }
+        if (isFinishing) return
+        val js = "window.Holo&&window.Holo.onFace(${String.format(Locale.US, "%.3f", x)})"
+        web.evaluateJavascript(js, null)
+    }
+
     /** 暴露给页面脚本的原生接口 */
     inner class Bridge {
 
@@ -686,6 +732,6 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         private const val ABSENT_TIMEOUT_MS = 10_000L    // 10 秒没脸就断开
         private const val WAKE_COOLDOWN_MS = 8_000L      // 唤醒尝试的最小间隔
 
-        private const val GREETING = "你好呀，我是毛球，有什么想聊的尽管问我。"
+        private const val GREETING = "您好，我是中医爷爷，欢迎来聊聊。"
     }
 }

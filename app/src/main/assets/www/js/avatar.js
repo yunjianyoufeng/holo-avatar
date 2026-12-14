@@ -23,6 +23,12 @@
     h: 0.052      // 张嘴最大高度（相对图宽）
   };
 
+  // 眼睛位置（相对原图：x 按宽度比例，y 按高度比例）
+  var EYES = [
+    { x: 0.386, y: 0.458, rx: 0.058, ry: 0.042 },
+    { x: 0.629, y: 0.459, rx: 0.058, ry: 0.042 }
+  ];
+
   function AvatarStage(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -34,6 +40,22 @@
     this.level = 0;
     this.mouth = 0;
     this.state = 'idle';
+
+    // 眨眼
+    this.blink = 0;              // 0 = 睁眼，1 = 闭眼
+    this.blinkStart = -1;
+    this.nextBlink = 2200 + Math.random() * 2500;
+
+    // 视线跟随：人脸横向位置 0~1，0.5 为正前方
+    this.gaze = 0.5;
+    this.gazeCur = 0.5;
+
+    // 调试用：?blink=0.5 可把眼睑固定在半闭状态
+    this.forceBlink = -1;
+    var bm = /blink=([0-9.]+)/.exec(location.search);
+    var gm = /gaze=([0-9.]+)/.exec(location.search);
+    if (gm) { this.gaze = parseFloat(gm[1]); this.gazeCur = this.gaze; }
+    if (bm) this.forceBlink = Math.min(1, parseFloat(bm[1]));
 
     this.img = null;
     this.imgReady = false;
@@ -109,6 +131,12 @@
     this.state = s || 'idle';
   };
 
+  /** 原生传来的人脸横向位置（0~1） */
+  AvatarStage.prototype.setGaze = function (x) {
+    if (typeof x !== 'number' || isNaN(x)) return;
+    this.gaze = Math.max(0, Math.min(1, x));
+  };
+
   AvatarStage.prototype.start = function () {
     if (this.raf) return;
     this.raf = requestAnimationFrame(this._loop);
@@ -127,11 +155,34 @@
     this._draw(now);
   };
 
-  AvatarStage.prototype._update = function () {
+  AvatarStage.prototype._update = function (now) {
     // 张嘴快、闭嘴慢，避免抽搐
     var k = this.level > this.mouth ? 0.45 : 0.18;
     this.mouth += (this.level - this.mouth) * k;
     if (this.mouth < 0.005) this.mouth = 0;
+
+    // 视线跟随：平滑靠近目标位置，慢一点才像"转头看"
+    this.gazeCur += (this.gaze - this.gazeCur) * 0.10;
+    if (Math.abs(this.gaze - this.gazeCur) < 0.001) this.gazeCur = this.gaze;
+
+    // 眨眼：每 2~6 秒一次，单次 140ms，用正弦做"合上再睁开"
+    if (this.forceBlink >= 0) {
+      this.blink = this.forceBlink;
+      return;
+    }
+    if (this.blinkStart < 0 && now > this.nextBlink) {
+      this.blinkStart = now;
+    }
+    if (this.blinkStart >= 0) {
+      var p = (now - this.blinkStart) / 140;
+      if (p >= 1) {
+        this.blinkStart = -1;
+        this.blink = 0;
+        this.nextBlink = now + 2200 + Math.random() * 3600;
+      } else {
+        this.blink = Math.sin(p * Math.PI);
+      }
+    }
   };
 
   AvatarStage.prototype._draw = function (now) {
@@ -152,8 +203,11 @@
     var breathe = Math.sin(t * (TAU / Math.max(2.2, period))) * amp;
     var sway = Math.sin(t * (TAU / 8.4)) * (W * 0.0009);
 
+    // 视线跟随的位移：人往左，它就往左偏一点点（最多约 1.2% 屏宽）
+    var gazeShift = (this.gazeCur - 0.5) * 2 * (W * 0.012);
+
     ctx.save();
-    ctx.translate(sway, breathe);
+    ctx.translate(sway + gazeShift, breathe);
 
     // 身后柔光，让主体从黑底里"浮"出来
     ctx.fillStyle = this.eyeGlow;
@@ -162,10 +216,52 @@
     // 主体
     ctx.drawImage(this.img, L.x, L.y, L.w, L.h);
 
+    // 眨眼（眼睑从上往下合）
+    this._drawEyelids(ctx, L);
+
     // 口型
     this._drawMouth(ctx, L);
 
     ctx.restore();
+  };
+
+  /** 眨眼：用毛色把眼睛盖住，并在下缘画一条眼睑线 */
+  AvatarStage.prototype._drawEyelids = function (ctx, L) {
+    if (this.blink <= 0.02) return;
+
+    for (var i = 0; i < EYES.length; i++) {
+      var e = EYES[i];
+      var cx = L.x + L.w * e.x;
+      var cy = L.y + L.h * e.y;
+      var rx = L.w * e.rx;
+      var ry = L.h * e.ry;
+      var top = cy - ry;
+      var hh = 2 * ry * this.blink;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU);
+      ctx.clip();
+
+      var dbg = location.search.indexOf('lidbg') >= 0;
+      var g = ctx.createLinearGradient(0, top, 0, top + hh);
+      g.addColorStop(0, 'rgb(251, 220, 214)');
+      g.addColorStop(0.7, 'rgb(247, 197, 194)');
+      g.addColorStop(1, 'rgb(241, 180, 180)');
+      ctx.fillStyle = dbg ? 'rgba(255,0,255,0.30)' : g;
+      ctx.fillRect(cx - rx - 2, top - 2, rx * 2 + 4, hh + 2);
+      if (dbg) { ctx.strokeStyle='#00ffff'; ctx.lineWidth=2; ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU); ctx.stroke(); }
+
+      // 下缘：一条微微下弯的眼睑线
+      ctx.strokeStyle = 'rgba(211, 148, 158, 0.9)';
+      ctx.lineWidth = Math.max(1.4, L.w * 0.0035);
+      ctx.beginPath();
+      ctx.moveTo(cx - rx, top + hh);
+      ctx.quadraticCurveTo(cx, top + hh + ry * 0.30, cx + rx, top + hh);
+      ctx.stroke();
+
+      ctx.restore();
+    }
   };
 
   AvatarStage.prototype._drawMouth = function (ctx, L) {

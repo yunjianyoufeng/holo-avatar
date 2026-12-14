@@ -361,3 +361,23 @@ body.light .hint {
   color: rgba(110, 60, 85, 0.55);
   text-shadow: 0 1px 6px rgba(255, 255, 255, 0.8);
 }
+
+/* Keep the full 5:8 avatar visible on portrait displays of different densities. */
+body.doctor #stage { object-fit: contain; }
+body.doctor .tags, body.doctor .vignette { display: none; }
+body.doctor .hud-top { top: 1vh; }
+body.doctor .status { font-size: clamp(11px, 1.65vh, 16px); padding: .5vh 1.6vh; }
+body.doctor .gear { top: .5vh; right: 2vw; color: #b5dacb; }
+body.doctor .caption {
+  bottom: .65vh;
+  max-height: 7.6vh;
+  line-height: 1.4;
+  font-size: clamp(13px, 2.17vh, 24px);
+  color: #fff3d6;
+  overflow-wrap: anywhere;
+  text-shadow: none;
+}
+body.doctor .caption .user { display: none; }
+body.doctor .hint { bottom: 2vh; color: #bdd9ca; font-size: 2vh; }
+body.doctor .hint:not(.show) { animation: none; }
+body.doctor .caption.show + .hint { display: none; }
