@@ -7,8 +7,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
@@ -46,8 +44,6 @@ import kotlin.math.min
  *   SLEEP  —— 不连服务器、不开麦。摄像头以 5fps 检测，人走近 → 唤醒
  *   ACTIVE —— 连接 + 开麦 + 对话；连续 40s 没检测到脸 → 断开、休眠
  *
- * 唤醒时优先用系统 TTS 说一句问候（本地、0 延迟）；
- * 设备没有 TTS 引擎时退回云端生成问候。
  */
 class MainActivity : android.app.Activity(), LifecycleOwner {
 
@@ -96,11 +92,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     @Volatile
     private var wakeBlockedUntil = 0L
 
-    // ---------------- TTS ----------------
-    private var tts: TextToSpeech? = null
-
-    @Volatile
-    private var ttsReady = false
+    private val weather = WeatherClient()
 
     // ---------------- 生命周期 ----------------
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -123,7 +115,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
-        initTts()
+
         requestPermissionsIfNeeded()
         startPresenceWatchdog()
     }
@@ -522,7 +514,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
 
     private fun teardown(keepRunFlag: Boolean = false) {
         if (!keepRunFlag) shouldRun = false
-        tts?.stop()
+
         mic?.stop(); mic = null
         speaker?.stop(); speaker = null
         client?.close(); client = null
@@ -530,76 +522,19 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
 
     // ---------------------------------------------------------------- 问候语
 
-    private fun initTts() {
-        try {
-            tts = TextToSpeech(this) { status ->
-                ttsReady = status == TextToSpeech.SUCCESS
-                if (ttsReady) {
-                    try {
-                        tts?.language = Locale.SIMPLIFIED_CHINESE
-                    } catch (e: Exception) {
-                        ttsReady = false
-                    }
-                }
-                Log.i(TAG, "tts ready=$ttsReady")
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "tts init failed", e)
-            ttsReady = false
-        }
-    }
-
-    private fun greetingText() = if (config.avatarAsset == "cat.png") "您好，我是毛球，欢迎来聊聊。" else GREETING
-
     private fun greet() {
         if (sleeping || !shouldRun || !micMuted) return
+        val current = client ?: return
         emitState("speaking")
         emit("""{"type":"welcome"}""")
-
-        val t = tts
-        if (ttsReady && t != null) {
-            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    main.post {
-                        if (!sleeping && micMuted) {
-                            emitCaption("assistant", greetingText())
-                            emit("""{"type":"localVoice","active":true}""")
-                        }
-                    }
-                }
-                override fun onDone(utteranceId: String?) {
-                    main.post {
-                        if (sleeping || !micMuted) return@post
-                        micMuted = false
-                        emitState("listening")
-                    }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    main.post { fallbackGreeting() }
-                }
-            })
-            val r = t.speak(greetingText(), TextToSpeech.QUEUE_FLUSH, null, "holo_greet")
-            if (r == TextToSpeech.SUCCESS) return
-        }
-        fallbackGreeting()
-    }
-
-    /** 没有 TTS 引擎时，让云端说这句问候 */
-    private fun fallbackGreeting() {
-        if (sleeping || !micMuted) return
-        emit("""{"type":"localVoice","active":false}""")
-        client?.greetWelcome()
+        current.greetWelcome()
         main.postDelayed({
-            if (micMuted) {
+            if (current === client && micMuted && !sleeping) {
                 micMuted = false
                 emitState("listening")
             }
-        }, 6000)
+        }, 10000)
     }
-
-    // ---------------------------------------------------------------- 生命周期
 
     override fun onResume() {
         super.onResume()
@@ -617,7 +552,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         try { cameraProvider?.unbindAll() } catch (_: Exception) { }
         try { detector?.close() } catch (_: Exception) { }
         try { cameraExecutor.shutdown() } catch (_: Exception) { }
-        try { tts?.stop(); tts?.shutdown() } catch (_: Exception) { }
+        weather.close()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         super.onDestroy()
     }
@@ -678,7 +613,17 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     inner class Bridge {
 
         @JavascriptInterface
-        fun loadConfig(): String = ConfigStore.rawJson(this@MainActivity) ?: ""
+        fun loadConfig(): String = config.toJson().toString()
+
+        @JavascriptInterface
+        fun requestWeather() {
+            val city = config.city
+            weather.refresh(city) { result ->
+                main.post {
+                    if (!isDestroyed && config.city == city) emit(result.toString())
+                }
+            }
+        }
 
         @JavascriptInterface
         fun saveConfig(json: String): Boolean {
@@ -698,6 +643,10 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
                 if (sleeping) {
                     lastSeenAt = System.currentTimeMillis()
                     wake()
+                } else if (shouldRun) {
+                    micMuted = false
+                    greetingPending = false
+                    openClient()
                 }
             }
             return true
@@ -716,7 +665,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         fun isReady(): Boolean = config.isReady()
 
         @JavascriptInterface
-        fun version(): String = "1.1"
+        fun version(): String = "2.4"
     }
 
     companion object {
@@ -732,6 +681,5 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         private const val ABSENT_TIMEOUT_MS = 10_000L    // 10 秒没脸就断开
         private const val WAKE_COOLDOWN_MS = 8_000L      // 唤醒尝试的最小间隔
 
-        private const val GREETING = "您好，我是中医爷爷，欢迎来聊聊。"
     }
 }
