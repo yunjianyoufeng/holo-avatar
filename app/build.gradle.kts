@@ -11,8 +11,8 @@ android {
         applicationId = "com.holo.avatar"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 24
+        versionName = "2.4"
     }
 
     buildTypes {

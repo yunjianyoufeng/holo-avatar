@@ -143,7 +143,7 @@ class RealtimeClient(
     private fun sendSessionUpdate() {
         val session = JSONObject().apply {
             put("modalities", org.json.JSONArray().put("text").put("audio"))
-            put("instructions", cfg.instructions)
+            put("instructions", cfg.sessionPrompt())
             put("audio", JSONObject().put(
                 "output",
                 JSONObject().put("voice", cfg.voice)
@@ -193,7 +193,7 @@ class RealtimeClient(
                 put("role", "user")
                 put("content", org.json.JSONArray().put(JSONObject().apply {
                     put("type", "input_text")
-                    put("text", "（有人刚走到展柜前，请用一句话主动打招呼，语气自然，不要提到这条提示）")
+                    put("text", if (cfg.avatarAsset == "cat.png") "请只说：您好，我是毛球，欢迎来聊聊。" else "请只用普通话温和地说：您好，我是中医爷爷，想聊聊养生，还是了解中医知识？")
                 }))
             })
         }

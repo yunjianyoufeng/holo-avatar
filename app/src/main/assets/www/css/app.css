@@ -365,9 +365,9 @@ body.light .hint {
 /* Keep the full 5:8 avatar visible on portrait displays of different densities. */
 body.doctor #stage { object-fit: contain; }
 body.doctor .tags, body.doctor .vignette { display: none; }
-body.doctor .hud-top { top: 1vh; }
+body.doctor .hud-top { top: 2.25vh; }
 body.doctor .status { font-size: clamp(11px, 1.65vh, 16px); padding: .5vh 1.6vh; }
-body.doctor .gear { top: .5vh; right: 2vw; color: #b5dacb; }
+body.doctor .gear { top: 1vh; right: 2vw; color: #b5dacb; }
 body.doctor .caption {
   bottom: .65vh;
   max-height: 7.6vh;
@@ -381,3 +381,14 @@ body.doctor .caption .user { display: none; }
 body.doctor .hint { bottom: 2vh; color: #bdd9ca; font-size: 2vh; }
 body.doctor .hint:not(.show) { animation: none; }
 body.doctor .caption.show + .hint { display: none; }
+#weather, #weather-credit { display:none; }
+.doctor #weather {
+  position:absolute;left:3vw;top:2vh;display:flex;align-items:center;
+  color:#f6f1df;line-height:1.45;font-size:min(2.65vw,1.65vh);
+  pointer-events:none; font-variant-numeric:tabular-nums;
+}
+#temperature { font:500 min(5vw,3.2vh) system-ui;letter-spacing:-.05em;
+  padding-right:1.4vw;margin-right:1.4vw;border-right:1px solid #86b2a78c; }
+#weather-detail { color:#a2dbc4; max-width:22vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.doctor #weather-credit { display:block; position:absolute; left:3vw; top:7.1vh;
+  font-size:1.1vh; color:#8caba3;pointer-events:none; }

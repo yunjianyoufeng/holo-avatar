@@ -48,7 +48,7 @@
       '<div class="tag-col right">' + build(TAG_RIGHT) + '</div>';
   })();
 
-  var stage, activeAsset, welcomeTimer;
+  var stage, activeAsset;
   var avatarField = document.getElementById('f-avatar');
   function mountAvatar(asset) {
     var doctor = asset !== 'cat.png' && typeof window.createDoctor === 'function';
@@ -104,10 +104,6 @@
   };
 
   function setState(s) {
-    if (s !== 'speaking') {
-      clearInterval(welcomeTimer);
-      welcomeTimer = null;
-    }
     if (s === 'sleep' || s === 'connecting') {
       aiText = userText = '';
       renderCaption();
@@ -179,7 +175,8 @@
     el.workspace.value = cfg.workspaceId || '';
     el.key.value = cfg.apiKey || '';
     el.region.value = cfg.region || 'cn-beijing';
-    el.voice.value = cfg.voice || 'Tina';
+    document.getElementById('f-city').value = cfg.city || '济南';
+    el.voice.value = cfg.voice || 'Andre';
     el.instructions.value = cfg.instructions || '';
     showTip('提示：长按屏幕 5 秒可重新打开此面板。Key 仅保存在本机，请勿在公共设备上使用长期 Key。', false);
     el.sheet.classList.remove('hidden');
@@ -187,7 +184,7 @@
 
   /** 面板底部的提示区，同时用来显示校验错误（WebView 里 alert 不显示） */
   function showTip(text, isError) {
-    var tip = el.sheet.querySelector('.tip');
+    var tip = el.sheet.querySelector('.tip:last-child');
     if (!tip) return;
     tip.textContent = text;
     tip.style.color = isError ? '#ff9a9a' : '';
@@ -199,11 +196,13 @@
 
   function currentConfig() {
     return {
+      city: document.getElementById('f-city').value.trim() || '济南',
+      profileVersion: 24,
       avatarAsset: avatarField.value,
       workspaceId: el.workspace.value.trim(),
       apiKey: el.key.value.trim(),
       region: el.region.value,
-      voice: el.voice.value.trim() || 'Tina',
+      voice: el.voice.value.trim() || 'Andre',
       instructions: el.instructions.value.trim(),
       model: 'qwen3.8-omni-flash-realtime'
     };
@@ -233,9 +232,10 @@
         return;
       }
       loadedConfig = cfg;
+      Weather.start(cfg.city);
       mountAvatar(cfg.avatarAsset);
       closeSettings();
-      if (state === 'sleep' || state === 'idle') setState('connecting');
+      setState('connecting');
       bridge.start();
     } else {
       showTip('未检测到原生接口，无法启动', true);
@@ -281,7 +281,7 @@
 
   window.Holo = {
     onLevel: function (v) {
-      if (!welcomeTimer) stage.setLevel(v);
+      stage.setLevel(v);
     },
 
     // 人脸横向位置（0~1），驱动视线跟随
@@ -298,19 +298,9 @@
       }
 
       switch (msg.type) {
+        case 'weather': Weather.update(msg); break;
         case 'welcome':
           if (stage.greet) stage.greet();
-          break;
-        case 'localVoice':
-          clearInterval(welcomeTimer);
-          welcomeTimer = null;
-          if (msg.active && state === 'speaking') {
-            var startTime = performance.now();
-            welcomeTimer = setInterval(function(){
-              var t = (performance.now()-startTime)/1000;
-              stage.setLevel(.55*Math.pow(Math.sin(t*12),2));
-            },33);
-          }
           break;
         case 'state':
           if (msg.state === 'need_config') {
@@ -376,6 +366,7 @@
   }
 
   boot();
+  Weather.start(loadedConfig && loadedConfig.city);
 
   // 预览用：index.html?demo=1 看"说话中"的样子，?demo=0.3 可指定张口量
   if (!bridge && location.search.indexOf('demo') >= 0) {
