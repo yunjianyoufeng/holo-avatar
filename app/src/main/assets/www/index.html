@@ -46,6 +46,16 @@
   <div id="settings" class="sheet hidden">
     <div class="sheet-inner">
       <h2>设备配置</h2>
+      <section class="network-box" aria-label="网络连接">
+        <div class="network-head">
+          <div>
+            <strong>网络连接</strong>
+            <div id="network-status" role="status">正在检查网络…</div>
+          </div>
+          <button type="button" class="primary" id="wifi-connect">连接 Wi-Fi</button>
+        </div>
+        <p>在系统面板选择网络并输入密码。若未列出热点，可打开<button type="button" id="wifi-settings">系统 Wi-Fi 设置</button>。</p>
+      </section>
       <p class="tip">点击人物或说“停一下”可打断回答。说“小医，休息吧”结束对话。聆听时 30 秒无交互会自动休眠，点击人物可唤醒。</p>
 
       <label for="f-avatar">数字人形象</label>

@@ -392,3 +392,17 @@ body.doctor .caption.show + .hint { display: none; }
 #weather-detail { color:#a2dbc4; max-width:22vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .doctor #weather-credit { display:block; position:absolute; left:3vw; top:7.1vh;
   font-size:1.1vh; color:#8caba3;pointer-events:none; }
+.sheet .network-box {
+  padding: 14px; border-radius: 14px; background: #14343b;
+  border: 1px solid #32535a;
+}
+.network-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.network-head strong { font-size:16px; font-weight:500; }
+#network-status { margin-top:6px; color:#ffd998; font-size:13px; }
+#network-status.online { color:#9ee4cb; }
+.sheet #wifi-connect { flex:none; padding:12px; }
+.network-box p { color:#b3c9ce; margin-top:10px; font-size:13px; line-height:1.65; }
+.sheet #wifi-settings {
+  padding: 3px; background:transparent; border:none; font-size:inherit;
+  color:#9ffbff; text-decoration:underline;
+}

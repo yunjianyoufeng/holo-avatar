@@ -1,6 +1,11 @@
 package com.holo.avatar
 
 import android.Manifest
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.provider.Settings
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.os.Build
@@ -450,7 +455,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     }
 
     private fun wake() {
-        if (comparing || !sleeping) return
+        if (networkPanel || comparing || !sleeping) return
         if (!config.isReady()) {
             emitState("need_config")
             sleeping = true
@@ -600,7 +605,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         if (mic == null) {
             val m = AudioCapture { chunk ->
                 // 准备好问候后开启拾音，使用系统回声消除
-                if (!micMuted && !sleeping) client?.sendAudio(chunk)
+                if (!networkPanel && !micMuted && !sleeping) client?.sendAudio(chunk)
             }
             if (m.start()) mic = m
         }
@@ -630,9 +635,108 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         }, 15000L)
     }
 
+    @Volatile private var networkPanel = false
+    private val connectivity by lazy {
+        getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+    }
+    private var observingNetwork = false
+    private var lastNetwork: Network? = null
+    private var validated = false
+    private var networkInitialized = false
+    private var refreshOnReturn = false
+
+    private val networkListener = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { update() }
+        override fun onLost(network: Network) { update() }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { update() }
+        private fun update() {
+            main.post { if (observingNetwork && !isDestroyed) reportNetwork() }
+        }
+    }
+
+    private fun refreshWeather() {
+        val city = config.city
+        weather.refresh(city) { result ->
+            main.post {
+                if (!isDestroyed && config.city == city) emit(result.toString())
+            }
+        }
+    }
+
+    private fun reportNetwork() {
+        val network: Network?
+        val caps: NetworkCapabilities?
+        try {
+            network = connectivity.activeNetwork
+            caps = network?.let { connectivity.getNetworkCapabilities(it) }
+        } catch (_: SecurityException) {
+            emit("""{"type":"network","label":"无法读取网络状态"}""")
+            return
+        }
+        val online = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val transport = when {
+            caps == null -> "未连接网络"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "有线网络"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络"
+            else -> "网络"
+        }
+        val label = when {
+            caps == null -> transport
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> "$transport · 需网页登录"
+            online -> "$transport · 已联网"
+            else -> "$transport · 互联网未验证"
+        }
+        val restored = networkInitialized && online && (!validated || network != lastNetwork)
+        lastNetwork = network
+        validated = online
+        networkInitialized = true
+        emit(JSONObject().put("type","network").put("label",label).put("online",online).toString())
+        if (restored || refreshOnReturn) {
+            refreshOnReturn = false
+            if (network != null) refreshWeather()
+            if (online && shouldRun && !sleeping && !comparing && client == null) openClient()
+        }
+    }
+
+    private fun showWifi(full: Boolean) {
+        if (networkPanel || isDestroyed || isFinishing) return
+        val actions = mutableListOf<String>()
+        if (!full && Build.VERSION.SDK_INT >= 29) {
+            actions.add(Settings.Panel.ACTION_WIFI)
+            actions.add(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+        }
+        actions.add(Settings.ACTION_WIFI_SETTINGS)
+        actions.add(Settings.ACTION_WIRELESS_SETTINGS)
+        for (action in actions) {
+            try {
+                startActivity(Intent(action))
+            } catch (_: android.content.ActivityNotFoundException) {
+                continue
+            } catch (_: SecurityException) {
+                continue
+            }
+            networkPanel = true
+            if (phase == "speaking" || phase == "thinking") interruptAnswer()
+            return
+        }
+        emit("""{"type":"network","label":"系统不允许打开网络设置"}""")
+    }
+
     override fun onResume() {
         super.onResume()
         goImmersive()
+        refreshOnReturn = networkPanel
+        networkPanel = false
+        if (!observingNetwork) {
+            try {
+                connectivity.registerDefaultNetworkCallback(networkListener)
+                observingNetwork = true
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Network monitoring unavailable", e)
+            }
+        }
+        reportNetwork()
         if (!sleeping && client == null) startConversation()
     }
 
@@ -708,6 +812,10 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     }
 
     override fun onDestroy() {
+        if (observingNetwork) {
+            observingNetwork = false
+            runCatching { connectivity.unregisterNetworkCallback(networkListener) }
+        }
         endCompare(false)
         shouldRun = false
         teardown()
@@ -794,14 +902,17 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         }
 
         @JavascriptInterface
-        fun requestWeather() {
-            val city = config.city
-            weather.refresh(city) { result ->
-                main.post {
-                    if (!isDestroyed && config.city == city) emit(result.toString())
-                }
-            }
+        fun openWifi(full: Boolean) {
+            main.post { showWifi(full) }
         }
+
+        @JavascriptInterface
+        fun networkStatus() {
+            main.post { if (!isDestroyed) reportNetwork() }
+        }
+
+        @JavascriptInterface
+        fun requestWeather() = refreshWeather()
 
         @JavascriptInterface
         fun saveConfig(json: String): Boolean {
@@ -854,7 +965,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         fun isReady(): Boolean = config.isReady()
 
         @JavascriptInterface
-        fun version(): String = "2.6"
+        fun version(): String = "2.7"
     }
 
     companion object {

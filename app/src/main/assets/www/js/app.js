@@ -200,6 +200,20 @@
     resetSample('已选 '+el.voice.value+'，点击“保存并开始”后生效');
   });
 
+  var networkStatus=document.getElementById('network-status');
+  function showNetwork(label, online) {
+    networkStatus.textContent=label;
+    networkStatus.classList.toggle('online',!!online);
+  }
+  function openWifi(full) {
+    if(!bridge || !bridge.openWifi){showNetwork('请在全息仓新版应用中联网');return;}
+    if(sampling)resetSample('已停止试听');
+    try { bridge.openWifi(full); }
+    catch(e){ showNetwork('无法打开系统网络面板'); }
+  }
+  document.getElementById('wifi-connect').addEventListener('click',function(){openWifi(false);});
+  document.getElementById('wifi-settings').addEventListener('click',function(){openWifi(true);});
+
   function openSettings(prefill) {
     // 面板已经打开时不要重置输入，否则用户正在输入的内容会被清空
     if (!el.sheet.classList.contains('hidden')) return;
@@ -217,6 +231,10 @@
     el.instructions.value = cfg.instructions || '';
     showTip('提示：长按屏幕 5 秒可重新打开此面板。Key 仅保存在本机，请勿在公共设备上使用长期 Key。', false);
     el.sheet.classList.remove('hidden');
+    var inner=el.sheet.querySelector('.sheet-inner');
+    if(inner)inner.scrollTop=0;
+    if(bridge && bridge.networkStatus)bridge.networkStatus();
+    else showNetwork('请在全息仓新版应用中联网');
   }
 
   /** 面板底部的提示区，同时用来显示校验错误（WebView 里 alert 不显示） */
@@ -343,6 +361,9 @@
       }
 
       switch (msg.type) {
+        case 'network':
+          showNetwork(msg.label,msg.online);
+          break;
         case 'sample':
           if(msg.id===sampleId){
             notice.textContent=msg.message;
