@@ -112,8 +112,12 @@ class RealtimeClient(
             "session.created" -> sendSessionUpdate()
 
             "session.updated" -> {
-                ready = true
-                listener.onReady()
+                // A weather refresh is also acknowledged with session.updated.
+                if (!ready) {
+                    ready = true
+                    if (sentWeather != weather) sendWeather()
+                    listener.onReady()
+                }
             }
 
             "input_audio_buffer.speech_started" -> {
@@ -192,10 +196,26 @@ class RealtimeClient(
         responseId = ""
     }
 
+    private var weather = ""
+    private var sentWeather = ""
+
+    @Synchronized fun updateWeather(value: String) {
+        if (cfg.avatarAsset == "cat.png" || closedByUser) return
+        weather = value
+        if (ready && sentWeather != weather) sendWeather()
+    }
+
+    private fun sendWeather() {
+        val changes = JSONObject().put("instructions", cfg.sessionPrompt(weather))
+        val event = JSONObject().put("type", "session.update").put("session", changes)
+        if (ws?.send(event.toString()) == true) sentWeather = weather
+    }
+
     private fun sendSessionUpdate() {
+        sentWeather = weather
         val session = JSONObject().apply {
             put("modalities", org.json.JSONArray().put("text").put("audio"))
-            put("instructions", cfg.sessionPrompt())
+            put("instructions", cfg.sessionPrompt(weather))
             put("audio", JSONObject().put(
                 "output",
                 JSONObject().put("voice", cfg.voice)
@@ -245,7 +265,7 @@ class RealtimeClient(
                 put("role", "user")
                 put("content", org.json.JSONArray().put(JSONObject().apply {
                     put("type", "input_text")
-                    put("text", if (cfg.avatarAsset == "cat.png") "请只说：您好，我是毛球，欢迎来聊聊。" else "请只用普通话温和地说：您好，我是小医，想聊聊养生，还是了解中医知识？")
+                    put("text", if (cfg.avatarAsset == "cat.png") "请只说：您好，我是毛球，欢迎来聊聊。" else "请只用普通话温和地说：您好，我是小医，陪您聊聊中医和日常养生。您想先听点什么？")
                 }))
             })
         }

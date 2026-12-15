@@ -25,17 +25,32 @@
     return r && Number.isFinite(r.temperature) && r.temperature>=-90 && r.temperature<=65 &&
       Number.isFinite(r.time) && (Number.isInteger(r.code)||!!r.summary);
   }
+  let lastReport;
+  function publish(report){
+    const bridge=window.HoloBridge;
+    if(!bridge || !bridge.weatherForSpeech)return;
+    const key=JSON.stringify(report);
+    if(key===lastReport)return;
+    try{bridge.weatherForSpeech(key);lastReport=key}catch(e){}
+  }
   function render(){
     const t=now(), d=new Date(t+28800000);
     el('weather-date').textContent=(d.getUTCMonth()+1)+'月'+d.getUTCDate()+'日 周'+'日一二三四五六'[d.getUTCDay()];
     const age=reading?t-reading.time*1000:Infinity;
     const valid=age<7200000&&age>=-900000;
-    el('temperature').textContent=(valid?Math.round(reading.temperature):'--')+'°C';
+    const degrees=valid?Math.round(reading.temperature):null;
+    const cached=!!(valid&&(error||reading.cached||age>2100000));
+    el('temperature').textContent=(valid?degrees:'--')+'°C';
     const desc=valid?(reading.summary||label(reading.code)):(error||(reading?'时间异常':'更新中'));
     el('weather-detail').textContent=city+' · '+desc;
     el('weather-credit').textContent=valid?
-      ((error||reading.cached||age>2100000?'缓存 · ':'')+(reading.source||'Open-Meteo')):
+      ((cached?'缓存 · ':'')+(reading.source||'Open-Meteo')):
       (backupError?'备用 · '+backupError:error?'稍后重试':'');
+    if(!valid){publish({city,valid:false});return;}
+    const at=new Date(reading.time*1000+28800000);
+    const stamp=(at.getUTCMonth()+1)+'月'+at.getUTCDate()+'日'+at.getUTCHours()+'点'+('0'+at.getUTCMinutes()).slice(-2)+'分';
+    publish({city,valid:true,degrees,desc,stamp,cached,time:reading.time});
+
   }
   function schedule(delay){
     clearInterval(timer);
@@ -50,7 +65,7 @@
   }
   window.Weather={
     start(name){
-      city=name||'济南';reading=null;error=backupError='';
+      lastReport=null;city=name||'济南';reading=null;error=backupError='';
       try{
         const old=JSON.parse(localStorage.getItem(key));
         if(validData(old)&&old.city===city)reading={...old,cached:true};

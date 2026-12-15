@@ -141,6 +141,29 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     private var wakeBlockedUntil = 0L
 
     private val weather = WeatherClient()
+    private var speechCity = ""
+    private var speechWeather = ""
+
+    private fun screenWeather(city: String) = if (city == speechCity) speechWeather else ""
+
+    private fun syncWeather(data: JSONObject) {
+        val city = data.optString("city")
+        if (city != config.city || isDestroyed) return
+        speechCity = city
+        val degrees = data.optInt("degrees", -999)
+        val stamp = data.optString("stamp")
+        val desc = data.optString("desc")
+        val valid = data.optBoolean("valid") && degrees in -90..65 &&
+            city.matches(Regex("[一-龥·]{1,24}")) && desc.matches(Regex("[一-龥]{1,10}")) &&
+            stamp.matches(Regex("[0-9]{1,2}月[0-9]{1,2}日[0-9]{1,2}点[0-9]{2}分"))
+        speechWeather = if (valid) {
+            val period = if (data.optBoolean("cached")) "缓存记录" else "当前天气"
+            val temp = if (degrees < 0) "零下${-degrees}" else degrees.toString()
+            val sky = if (desc == "实况" || desc == "天气未知") "天气现象未知" else desc
+            "$period，观测时间为北京时间$stamp，$city，$sky，气温${temp}摄氏度。"
+        } else ""
+        client?.updateWeather(speechWeather)
+    }
 
     // ---------------- 生命周期 ----------------
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -584,6 +607,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         })
 
         client = c
+        c.updateWeather(screenWeather(config.city))
         c.connect()
     }
 
@@ -912,6 +936,13 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         }
 
         @JavascriptInterface
+        fun weatherForSpeech(raw: String) {
+            if (raw.length > 512) return
+            val data = runCatching { JSONObject(raw) }.getOrNull() ?: return
+            main.post { syncWeather(data) }
+        }
+
+        @JavascriptInterface
         fun requestWeather() = refreshWeather()
 
         @JavascriptInterface
@@ -965,7 +996,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         fun isReady(): Boolean = config.isReady()
 
         @JavascriptInterface
-        fun version(): String = "2.7"
+        fun version(): String = "2.8"
     }
 
     companion object {
