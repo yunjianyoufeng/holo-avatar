@@ -83,6 +83,12 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
     private var awaySince = 0L
     private var seenInSession = false
     private var ignoreOutput = false
+    private var answerRequested = false
+    private var ignoreNextTranscript = false
+
+    /** 只有小医启用“普通说话不打断”的新轮次控制；毛球保持旧行为。 */
+    private val guardedTurns: Boolean
+        get() = config.avatarAsset != "cat.png"
     private val idleSleep = Runnable {
         if (phase == "listening" && !sleeping) rest()
     }
@@ -95,6 +101,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         receivingAudio = false
         greetingPending = false
         micMuted = false
+        answerRequested = false
         speaker?.flush()
         emitLevel(0f)
         emit("""{"type":"interrupted"}""")
@@ -472,6 +479,8 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         shouldRun = false
         micMuted = false
         greetingPending = false
+        answerRequested = false
+        ignoreNextTranscript = false
         teardown()
         emitState("sleep")
         Log.i(TAG, "sleep")
@@ -509,6 +518,8 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         if (!shouldRun) return
         teardown(keepRunFlag = true)
         ignoreOutput = false
+        answerRequested = false
+        ignoreNextTranscript = false
 
         lateinit var c: RealtimeClient
         c = RealtimeClient(config, object : RealtimeClient.Listener {
@@ -527,6 +538,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
                         main.postDelayed({ if (client === c) greet() }, 150)
                     } else {
                         micMuted = false
+                        answerRequested = false
                         emitState("listening")
                     }
                 }
@@ -534,17 +546,38 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
 
             override fun onSpeechStarted() {
                 dispatch {
+                    if (!guardedTurns) {
+                        ignoreNextTranscript = false
+                        ignoreOutput = false
+                        clearPlayback()
+                        main.removeCallbacks(idleSleep)
+                        lastSeenAt = System.currentTimeMillis()
+                        emitState("listening")
+                        return@dispatch
+                    }
+                    ignoreNextTranscript = answerRequested || phase == "speaking"
                     ignoreOutput = false
-                    clearPlayback()
                     lastSeenAt = System.currentTimeMillis()
-                    emitState("listening")
                     main.removeCallbacks(idleSleep)
+                    // 回答进行中（思考/说话）普通说话不打断、不切状态。
+                    // 只有在聆听阶段开口，才清理上一条字幕并准备新一轮。
+                    if (phase == "listening" || phase == "idle") {
+                        clearPlayback()
+                        emitState("listening")
+                    }
                 }
             }
 
             override fun onSpeechStopped() {
                 dispatch {
-                    if (!ignoreOutput) {
+                    if (!guardedTurns) {
+                        if (!ignoreOutput) {
+                            emitState("thinking")
+                            main.postDelayed(transcriptTimeout, 15000L)
+                        }
+                        return@dispatch
+                    }
+                    if (!sleeping && !ignoreOutput && phase == "listening") {
                         emitState("thinking")
                         main.postDelayed(transcriptTimeout, 15000L)
                     }
@@ -578,6 +611,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
                         dispatch {
                             if (turn == token) {
                                 micMuted = false
+                                answerRequested = false
                                 emitState("listening")
                             }
                         }
@@ -588,11 +622,36 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
 
             override fun onUserText(text: String) {
                 dispatch {
-                    if (ignoreOutput) return@dispatch
-                    when (RealtimeClient.command(text)) {
+                    if (!guardedTurns) {
+                        if (ignoreOutput) return@dispatch
+                        when (RealtimeClient.command(text, false)) {
+                            "sleep" -> rest()
+                            "stop" -> interruptAnswer()
+                            else -> if (text.isBlank()) interruptAnswer() else emitCaption("user", text)
+                        }
+                        return@dispatch
+                    }
+                    val duringAnswer = ignoreNextTranscript
+                    ignoreNextTranscript = false
+                    when (RealtimeClient.command(text, true)) {
                         "sleep" -> rest()
-                        "stop" -> interruptAnswer()
-                        else -> if (text.isBlank()) interruptAnswer() else emitCaption("user", text)
+                        "stop" -> {
+                            if (phase == "thinking" || phase == "speaking") interruptAnswer()
+                        }
+                        else -> {
+                            // 回答期间说过的话即使转写晚到，也不自动当成下一轮问题。
+                            if (duringAnswer) return@dispatch
+                            if (text.isBlank() || sleeping || ignoreOutput) return@dispatch
+                            // 回答已经提出或正在播放：普通说话不打断，也不自动回答。
+                            if (answerRequested || phase == "speaking") return@dispatch
+                            if (phase != "listening" && phase != "thinking") return@dispatch
+                            ignoreOutput = false
+                            emitCaption("user", text)
+                            answerRequested = true
+                            emitState("thinking")
+                            main.postDelayed(transcriptTimeout, 15000L)
+                            client?.requestResponse()
+                        }
                     }
                 }
             }
@@ -637,6 +696,8 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
 
     private fun teardown(keepRunFlag: Boolean = false) {
         receivingAudio = false
+        answerRequested = false
+        ignoreNextTranscript = false
         if (!keepRunFlag) shouldRun = false
 
         mic?.stop(); mic = null
@@ -651,6 +712,7 @@ class MainActivity : android.app.Activity(), LifecycleOwner {
         val current = client ?: return
         emitState("speaking")
         emit("""{"type":"welcome"}""")
+        answerRequested = true
         current.greetWelcome()
         micMuted = false
         val token = turn

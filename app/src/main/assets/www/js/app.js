@@ -23,7 +23,9 @@
     save: document.getElementById('btn-save'),
     cancel: document.getElementById('btn-cancel'),
     tags: document.getElementById('tags'),
-    gear: document.getElementById('btn-settings')
+    gear: document.getElementById('btn-settings'),
+    askHint: document.getElementById('ask-hint'),
+    askText: document.getElementById('ask-text')
   };
 
   // 背景上的功能标签：左边两个、右边两个，文案与配色都在这里改
@@ -78,12 +80,102 @@
       console.warn(err);
       mountAvatar('cat.png');
     }
+    syncAskHint();
   }
 
   var state = 'idle';
   var aiText = '';
   var userText = '';
   var clearTimer = null;
+
+  // ------------------------------------------------------------ 底部推荐问题
+
+  var ASK_INTERVAL = 30000;
+  var askPool = (Array.isArray(window.HOLO_QUESTIONS) ? window.HOLO_QUESTIONS : [])
+    .map(function (q) { return String(q || '').trim(); })
+    .filter(function (q) { return q.length > 0; });
+  var askBag = [];
+  var askLast = '';
+  var askReady = false;
+  var askTimer = null;
+  var askRemaining = ASK_INTERVAL;
+  var askStarted = 0;
+  var askSwapping = false;
+
+  function refillAskBag() {
+    askBag = askPool.slice();
+    for (var i = askBag.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = askBag[i];
+      askBag[i] = askBag[j];
+      askBag[j] = t;
+    }
+    // 新的一轮不要把上一轮最后一条排在最前
+    if (askBag.length > 1 && askBag[0] === askLast) {
+      var k = 1 + Math.floor(Math.random() * (askBag.length - 1));
+      var tmp = askBag[0];
+      askBag[0] = askBag[k];
+      askBag[k] = tmp;
+    }
+  }
+
+  function showNextQuestion() {
+    if (!askPool.length) return;
+    if (!askBag.length) refillAskBag();
+    var q = askBag.shift();
+    askLast = q;
+    el.askText.textContent = q;
+  }
+
+  function askVisible() {
+    if (!askReady || !el.askHint) return false;
+    // 本轮需求只改小医；毛球不显示推荐问题。
+    if (activeAsset !== 'a1') return false;
+    if (el.sheet && !el.sheet.classList.contains('hidden')) return false;
+    if (el.caption && el.caption.classList.contains('show')) return false;
+    return state === 'sleep' || state === 'idle' || state === 'listening' || state === 'connecting';
+  }
+
+  function syncAskHint() {
+    if (!askReady || !el.askHint) return;
+    if (askSwapping) return;
+
+    var visible = askVisible();
+    if (visible) {
+      el.askHint.classList.add('show');
+      if (!askTimer) {
+        if (askRemaining <= 0) askRemaining = ASK_INTERVAL;
+        askStarted = Date.now();
+        askTimer = setTimeout(onAskTick, askRemaining);
+      }
+    } else {
+      el.askHint.classList.remove('show');
+      if (askTimer) {
+        clearTimeout(askTimer);
+        askTimer = null;
+        askRemaining = Math.max(0, askRemaining - (Date.now() - askStarted));
+      }
+    }
+  }
+
+  function onAskTick() {
+    askTimer = null;
+    askRemaining = ASK_INTERVAL;
+    askSwapping = true;
+    el.askHint.classList.remove('show');
+    setTimeout(function () {
+      askSwapping = false;
+      showNextQuestion();
+      syncAskHint();
+    }, 260);
+  }
+
+  function initAskHint() {
+    if (!el.askHint || !el.askText || !askPool.length) return;
+    askReady = true;
+    showNextQuestion();
+    syncAskHint();
+  }
 
   // ------------------------------------------------------------ 状态
 
@@ -127,6 +219,8 @@
     if (el.tags) {
       el.tags.classList.toggle('dim', s === 'speaking' || s === 'thinking');
     }
+
+    syncAskHint();
   }
 
   // ------------------------------------------------------------ 字幕
@@ -136,6 +230,7 @@
     if (!text) {
       el.caption.classList.remove('show');
       el.caption.innerHTML = '';
+      syncAskHint();
       return;
     }
 
@@ -147,6 +242,7 @@
     el.caption.innerHTML = html;
     el.caption.classList.add('show');
     el.caption.scrollTop = el.caption.scrollHeight;
+    syncAskHint();
   }
 
   function escapeHtml(s) {
@@ -231,6 +327,7 @@
     el.instructions.value = cfg.instructions || '';
     showTip('提示：长按屏幕 5 秒可重新打开此面板。Key 仅保存在本机，请勿在公共设备上使用长期 Key。', false);
     el.sheet.classList.remove('hidden');
+    syncAskHint();
     var inner=el.sheet.querySelector('.sheet-inner');
     if(inner)inner.scrollTop=0;
     if(bridge && bridge.networkStatus)bridge.networkStatus();
@@ -248,6 +345,7 @@
   function closeSettings() {
     resetSample('');
     el.sheet.classList.add('hidden');
+    syncAskHint();
   }
 
   function currentConfig() {
@@ -444,6 +542,7 @@
     }
   }
 
+  initAskHint();
   boot();
   Weather.start(loadedConfig && loadedConfig.city);
 

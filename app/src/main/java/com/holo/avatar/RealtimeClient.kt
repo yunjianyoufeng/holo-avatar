@@ -24,6 +24,9 @@ class RealtimeClient(
     private val listener: Listener
 ) {
 
+    /** 小医使用“只有停止词才打断、普通说话不自动回答”的轮次控制；毛球保持原有行为。 */
+    private val guardedTurns = cfg.avatarAsset != "cat.png"
+
     interface Listener {
         fun onOpen()
         fun onReady()
@@ -99,20 +102,82 @@ class RealtimeClient(
     /** 建立连接后按服务端事件推进，session.created 到达即下发会话配置 */
     private var inputId = ""
     private var responseId = ""
+    private var discardOutput = false
+
+    // 毛球（及旧行为）沿用的状态
     private var mutedTurn = false
     private var waitingText = false
     private var speakingUser = false
     private val pending = ArrayList<JSONObject>()
     private var pendingBytes = 0
 
-    // Hold early output until the transcript distinguishes a command from a question.
+    // 服务端不再自动打断、自动应答；由 MainActivity 根据转写结果决定
+    // 是停止当前回答，还是开始新一轮回答。
     @Synchronized private fun handleEvent(o: JSONObject) {
+        if (guardedTurns) handleGuardedEvent(o) else handleLegacyEvent(o)
+    }
+
+    private fun handleGuardedEvent(o: JSONObject) {
         when (val type = o.optString("type")) {
 
             "session.created" -> sendSessionUpdate()
 
             "session.updated" -> {
                 // A weather refresh is also acknowledged with session.updated.
+                if (!ready) {
+                    ready = true
+                    if (sentWeather != weather) sendWeather()
+                    listener.onReady()
+                }
+            }
+
+            "input_audio_buffer.speech_started" -> {
+                inputId = o.optString("item_id")
+                listener.onSpeechStarted()
+            }
+            "input_audio_buffer.speech_stopped" -> {
+                if (!currentInput(o)) return
+                listener.onSpeechStopped()
+            }
+            "response.created" -> {
+                responseId = o.optJSONObject("response")?.optString("id").orEmpty()
+                if (discardOutput) cancelResponse()
+            }
+            "response.audio.delta", "response.audio_transcript.delta", "response.done" -> {
+                val id = if (type == "response.done") o.optJSONObject("response")?.optString("id")
+                    else o.optString("response_id")
+                if (responseId.isEmpty()) return
+                if (!id.isNullOrEmpty() && id != responseId) return
+                if (type == "response.done") {
+                    responseId = ""
+                    if (!discardOutput) output(o)
+                    return
+                }
+                if (!discardOutput) output(o)
+            }
+            "conversation.item.input_audio_transcription.completed",
+            "conversation.item.input_audio_transcription.failed" -> {
+                val text = o.optString("transcript").trim()
+                listener.onUserText(text)
+            }
+
+            "error" -> {
+                val msg = o.optJSONObject("error")?.optString("message") ?: "未知错误"
+                Log.e(TAG, "server error: $msg")
+                listener.onError(msg)
+            }
+
+            else -> Log.v(TAG, "event: $type")
+        }
+    }
+
+    /** 毛球原来的行为：服务端自动打断、自动应答，本地缓存早到的回答等转写确认命令。 */
+    private fun handleLegacyEvent(o: JSONObject) {
+        when (val type = o.optString("type")) {
+
+            "session.created" -> sendSessionUpdate()
+
+            "session.updated" -> {
                 if (!ready) {
                     ready = true
                     if (sentWeather != weather) sendWeather()
@@ -158,7 +223,7 @@ class RealtimeClient(
                 if (!currentInput(o) || mutedTurn || !waitingText) return
                 waitingText = false
                 val text = o.optString("transcript").trim()
-                if (command(text) != null || text.isBlank()) silence()
+                if (command(text, false) != null || text.isBlank()) silence()
                 listener.onUserText(text)
                 if (!mutedTurn) pending.forEach { output(it) }
                 pending.clear()
@@ -189,11 +254,25 @@ class RealtimeClient(
     }
 
     @Synchronized fun silence() {
-        mutedTurn = true
-        waitingText = false
-        pending.clear()
-        if (responseId.isNotEmpty()) cancelResponse()
+        if (guardedTurns) {
+            discardOutput = true
+            if (responseId.isNotEmpty()) cancelResponse()
+            responseId = ""
+        } else {
+            mutedTurn = true
+            waitingText = false
+            pending.clear()
+            if (responseId.isNotEmpty()) cancelResponse()
+            responseId = ""
+        }
+    }
+
+    /** 开始新一轮回答。服务端已关闭自动应答，因此必须由客户端显式触发。 */
+    @Synchronized fun requestResponse() {
+        if (!ready || !guardedTurns) return
+        discardOutput = false
         responseId = ""
+        ws?.send(JSONObject().put("type", "response.create").toString())
     }
 
     private var weather = ""
@@ -224,8 +303,9 @@ class RealtimeClient(
                 put("type", "server_vad")
                 put("threshold", 0.5)
                 put("silence_duration_ms", 500)
-                put("interrupt_response", true)
-                put("create_response", true)
+                // 小医：普通说话不打断、不自动应答；毛球：保持原来的自动打断/自动应答。
+                put("interrupt_response", !guardedTurns)
+                put("create_response", !guardedTurns)
             })
             put("input_audio_transcription", JSONObject().put("model", "qwen3-asr-flash-realtime"))
         }
@@ -247,7 +327,7 @@ class RealtimeClient(
         ws?.send(payload.toString())
     }
 
-    /** 主动打断当前回答（VAD 已自动打断，这里是兜底） */
+    /** 主动打断当前回答：取消服务端生成，并丢弃后续残留事件。 */
     fun cancelResponse() {
         ws?.send(JSONObject().put("type", "response.cancel").toString())
     }
@@ -258,6 +338,15 @@ class RealtimeClient(
      */
     fun greetWelcome() {
         if (!ready) return
+        synchronized(this) {
+            discardOutput = false
+            responseId = ""
+            mutedTurn = false
+            waitingText = false
+            speakingUser = false
+            pending.clear()
+            pendingBytes = 0
+        }
         val item = JSONObject().apply {
             put("type", "conversation.item.create")
             put("item", JSONObject().apply {
@@ -281,14 +370,15 @@ class RealtimeClient(
     }
 
     companion object {
-        fun command(text: String): String? {
+        fun command(text: String, strictStopWords: Boolean = false): String? {
             val words = text.filter { it.isLetterOrDigit() }
                 .removePrefix("小医").removePrefix("小一").removePrefix("小依").removePrefix("小易").removePrefix("小艺")
                 .removePrefix("请").removeSuffix("谢谢")
             return when (words) {
                 "休息吧", "休息一下", "去休息吧", "结束对话", "结束本次对话", "进入休眠", "休眠" -> "sleep"
                 "停", "停下", "停一下", "先停一下", "停止", "暂停", "暂停一下", "停止回答",
-                "停止说话", "别说了", "不用说了", "可以了", "打住" -> "stop"
+                "停止说话", "别说了", "不用说了" -> "stop"
+                "可以了", "打住" -> if (strictStopWords) null else "stop"
                 else -> null
             }
         }
