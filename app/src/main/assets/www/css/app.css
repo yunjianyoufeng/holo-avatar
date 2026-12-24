@@ -146,67 +146,98 @@ html, body {
   50% { opacity: 0.7; }
 }
 
-/* 底部推荐问题：纯展示，不与字幕重叠 */
+/* 两侧推荐问题气泡：一次一个，左右交替；纯展示，不与字幕重叠 */
 .ask-hint {
   position: absolute;
-  left: 8%;
-  right: 8%;
-  bottom: calc(var(--safe-bottom) + 9vh);
+  --ask-bg: rgba(8, 24, 34, 0.72);
+  --ask-border: rgba(126, 249, 255, 0.26);
+  top: 38%;
+  max-width: 31vw;
+  min-width: 17vw;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.55em;
-  padding: 1.05vh 2.2vh;
-  border-radius: 999px;
-  font-size: clamp(15px, 2.05vh, 21px);
-  line-height: 1.35;
-  letter-spacing: 0.04em;
-  text-align: center;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.38em;
+  padding: 1.5vh 2vh 1.7vh;
+  border-radius: 2.2vh;
+  font-size: clamp(16px, 2.35vh, 25px);
+  line-height: 1.42;
+  letter-spacing: 0.03em;
+  text-align: left;
   color: rgba(225, 250, 255, 0.92);
-  background: rgba(8, 24, 34, 0.62);
-  border: 1px solid rgba(126, 249, 255, 0.22);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  background: var(--ask-bg);
+  border: 1px solid var(--ask-border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
   backdrop-filter: blur(8px);
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateY(8px) scale(0.97);
   transition: opacity 0.35s ease, transform 0.35s ease;
   pointer-events: none;
+  overflow: visible;
+}
+
+.ask-hint.side-left {
+  left: 3%;
+  top: 38%;
+}
+
+.ask-hint.side-right {
+  right: 3%;
+  top: 46%;
+}
+
+.ask-hint::after {
+  content: "";
+  position: absolute;
+  top: 38%;
+  width: 1.6vh;
+  height: 2.4vh;
+  background: var(--ask-bg);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.ask-hint.side-left::after {
+  right: calc(-1.45vh + 1px);
+}
+
+.ask-hint.side-right::after {
+  left: calc(-1.45vh + 1px);
+  transform: scaleX(-1);
 }
 
 .ask-hint.show {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateY(0) scale(1);
 }
 
 .ask-prefix {
-  flex: 0 0 auto;
-  opacity: 0.72;
-}
-
-.ask-prefix::after {
-  content: "：";
+  font-size: 0.54em;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  opacity: 0.8;
+  padding: 0.18em 0.65em;
+  border-radius: 999px;
+  border: 1px solid var(--ask-border);
 }
 
 .ask-text {
   white-space: normal;
+  font-size: 1em;
+  font-weight: 500;
 }
 
 body.light .ask-hint {
+  --ask-bg: rgba(255, 255, 255, 0.72);
+  --ask-border: rgba(214, 140, 175, 0.45);
   color: #6b3f58;
-  background: rgba(255, 255, 255, 0.66);
-  border-color: rgba(214, 140, 175, 0.45);
   box-shadow: 0 4px 16px rgba(190, 110, 150, 0.14);
 }
 
 body.doctor .ask-hint {
-  bottom: 9.6vh;
-  left: 5%;
-  right: 5%;
-  padding: 0.9vh 2vh;
-  font-size: clamp(12px, 1.9vh, 21px);
+  --ask-bg: rgba(9, 34, 33, 0.92);
+  --ask-border: rgba(178, 214, 196, 0.34);
   color: #f1f4df;
-  background: rgba(9, 34, 33, 0.6);
-  border-color: rgba(178, 214, 196, 0.26);
+  font-size: clamp(16px, 2.35vh, 25px);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
@@ -454,7 +485,7 @@ body.doctor .caption.show + .hint { display: none; }
 #temperature { font:500 min(5vw,3.2vh) system-ui;letter-spacing:-.05em;
   padding-right:1.4vw;margin-right:1.4vw;border-right:1px solid #86b2a78c; }
 #weather-detail { color:#a2dbc4; max-width:22vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
-.doctor #weather-credit { display:block; position:absolute; left:3vw; top:7.1vh;
+.doctor #weather-credit { display:none; position:absolute; left:3vw; top:7.1vh;
   font-size:1.1vh; color:#8caba3;pointer-events:none; }
 .sheet .network-box {
   padding: 14px; border-radius: 14px; background: #14343b;

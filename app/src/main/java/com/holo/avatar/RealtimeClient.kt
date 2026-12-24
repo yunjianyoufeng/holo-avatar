@@ -354,7 +354,7 @@ class RealtimeClient(
                 put("role", "user")
                 put("content", org.json.JSONArray().put(JSONObject().apply {
                     put("type", "input_text")
-                    put("text", if (cfg.avatarAsset == "cat.png") "请只说：您好，我是毛球，欢迎来聊聊。" else "请只用普通话温和地说：您好，我是小医，陪您聊聊中医和日常养生。您想先听点什么？")
+                    put("text", if (cfg.avatarAsset == "cat.png") "请只说：您好，我是毛球，欢迎来聊聊。" else "请只用普通话温和地说：您好，我是小医，可以陪您聊聊中医和日常养生。今天想聊些什么？")
                 }))
             })
         }

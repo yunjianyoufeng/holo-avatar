@@ -101,6 +101,7 @@
   var askRemaining = ASK_INTERVAL;
   var askStarted = 0;
   var askSwapping = false;
+  var askSide = 'left';
 
   function refillAskBag() {
     askBag = askPool.slice();
@@ -124,6 +125,9 @@
     if (!askBag.length) refillAskBag();
     var q = askBag.shift();
     askLast = q;
+    el.askHint.classList.toggle('side-left', askSide === 'left');
+    el.askHint.classList.toggle('side-right', askSide === 'right');
+    askSide = askSide === 'left' ? 'right' : 'left';
     el.askText.textContent = q;
   }
 
